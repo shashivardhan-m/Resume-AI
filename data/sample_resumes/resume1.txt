@@ -1,0 +1,39 @@
+John Smith
+Email: john.smith@email.com | Phone: (555) 123-4567
+Location: San Francisco, CA
+
+PROFESSIONAL SUMMARY
+Senior software engineer with 6 years of experience in Python development, machine learning, and cloud computing. Strong track record of delivering scalable solutions and leading technical teams.
+
+TECHNICAL SKILLS
+Programming Languages: Python, Java, JavaScript
+Frameworks: Django, Flask, FastAPI
+Machine Learning: TensorFlow, PyTorch, Scikit-learn
+Cloud: AWS (EC2, S3, Lambda), Google Cloud Platform
+Databases: PostgreSQL, MySQL, MongoDB
+Tools: Docker, Git, Jenkins, Kubernetes
+
+PROFESSIONAL EXPERIENCE
+
+Senior Software Engineer | TechCorp Inc. | 2020-Present
+- Led development of machine learning pipeline processing 1M+ records daily
+- Designed and implemented RESTful APIs serving 100k+ users
+- Migrated legacy system to cloud infrastructure reducing costs by 40%
+- Mentored 5 junior developers and conducted technical interviews
+- Optimized database queries improving performance by 60%
+
+Software Engineer | DataSystems LLC | 2018-2020
+- Developed Python applications for data analysis and visualization
+- Implemented CI/CD pipelines reducing deployment time by 70%
+- Built microservices architecture supporting high-traffic applications
+- Collaborated with data science team on ML model deployment
+- Created automated testing frameworks increasing code coverage to 90%
+
+EDUCATION
+Master of Science in Computer Science | Stanford University | 2018
+Bachelor of Science in Software Engineering | UC Berkeley | 2016
+
+PROJECTS
+- Real-time Fraud Detection System using TensorFlow and AWS
+- E-commerce Recommendation Engine with Python microservices
+- Automated DevOps Pipeline with Docker and Kubernetes
