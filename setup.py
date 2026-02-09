@@ -17,6 +17,7 @@ setup(
     url="https://github.com/yourusername/resume-screening-ai",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
+    include_package_data=True,
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: Human Resources",

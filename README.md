@@ -2,6 +2,42 @@
 
 An AI-powered resume screening system that automatically ranks candidates based on job requirements using Natural Language Processing techniques.
 
+## 📁 Project Structure
+
+```
+Resume-Screening-AI/
+│
+├── data/
+│   ├── resumes/
+│   │   ├── resume_1.pdf
+│   │   ├── resume_2.pdf
+│   │   └── resume_3.pdf
+│   ├── job_description.txt
+│   └── sample_output.csv
+│
+├── notebooks/
+│   └── resume_screening_experiment.ipynb
+│
+├── src/
+│   ├── __init__.py
+│   ├── preprocess.py        # Text cleaning & NLP preprocessing
+│   ├── vectorize.py         # TF-IDF vectorization
+│   ├── similarity.py        # Cosine similarity calculation
+│   ├── ranker.py            # Resume ranking logic
+│   └── utils.py             # Helper functions
+│
+├── app/
+│   └── app.py               # Streamlit UI
+│
+├── tests/
+│   └── test_similarity.py
+│
+├── requirements.txt
+├── README.md
+├── .gitignore
+└── LICENSE
+```
+
 ## 🎯 Overview
 
 This system reduces manual resume screening time by **70%** through automated candidate ranking using TF-IDF vectorization and cosine similarity. It provides objective, scalable, and bias-reduced candidate evaluation.

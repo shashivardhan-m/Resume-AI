@@ -11,8 +11,8 @@ import plotly.graph_objects as go
 # Add src directory to Python path
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from main import ResumeScreeningSystem
-from pdf_parser import PDFParser, ResumePDFProcessor
+from src.main import ResumeScreeningSystem
+from src.pdf_parser import PDFParser, ResumePDFProcessor
 
 # Page configuration
 st.set_page_config(

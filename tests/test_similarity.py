@@ -6,10 +6,10 @@ import numpy as np
 # Add src directory to path
 sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
 
-from src.preprocessing import TextPreprocessor
-from src.vectorization import ResumeVectorizer
+from src.preprocess import TextPreprocessor
+from src.vectorize import ResumeVectorizer
 from src.similarity import SimilarityCalculator
-from src.ranking import ResumeRanker
+from src.ranker import ResumeRanker
 
 class TestPreprocessing(unittest.TestCase):
     """Test text preprocessing module."""
@@ -166,7 +166,7 @@ class TestIntegration(unittest.TestCase):
         resume_names = ["Candidate A", "Candidate B", "Candidate C", "Candidate D"]
         
         # Preprocessing
-        from src.preprocessing import TextPreprocessor
+        from src.preprocess import TextPreprocessor
         preprocessor = TextPreprocessor()
         processed_job = preprocessor.preprocess(job_desc)
         processed_resumes = [preprocessor.preprocess(resume) for resume in resumes]

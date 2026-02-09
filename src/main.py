@@ -10,10 +10,10 @@ from pathlib import Path
 src_path = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, src_path)
 
-from src.preprocessing import TextPreprocessor
-from src.vectorization import ResumeVectorizer
+from src.preprocess import TextPreprocessor
+from src.vectorize import ResumeVectorizer
 from src.similarity import SimilarityCalculator
-from src.ranking import ResumeRanker, create_ranking_report
+from src.ranker import ResumeRanker, create_ranking_report
 from src.pdf_parser import PDFParser
 
 class ResumeScreeningSystem:
