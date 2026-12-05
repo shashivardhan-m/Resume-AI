@@ -1,0 +1,24 @@
+Senior Software Engineer
+
+We are looking for an experienced Senior Software Engineer to join our growing engineering team. The ideal candidate will have strong expertise in Python, machine learning, and cloud technologies.
+
+Key Responsibilities:
+- Design and implement scalable software solutions
+- Lead technical architecture decisions
+- Mentor junior developers
+- Collaborate with cross-functional teams
+- Optimize application performance
+
+Required Skills:
+- Python (5+ years experience)
+- Machine Learning frameworks (TensorFlow, PyTorch)
+- Cloud platforms (AWS, GCP)
+- Database design and optimization
+- RESTful API development
+- Git and CI/CD pipelines
+
+Preferred Qualifications:
+- Master's degree in Computer Science
+- Experience with microservices architecture
+- Knowledge of Docker and Kubernetes
+- Familiarity with DevOps practices

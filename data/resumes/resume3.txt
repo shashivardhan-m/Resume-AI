@@ -1,0 +1,38 @@
+Michael Chen
+Email: michael.chen@demo.com | Phone: (555) 456-7890
+Austin, TX
+
+CAREER OBJECTIVE
+Experienced full-stack developer seeking to leverage 5 years of expertise in modern web technologies and agile development methodologies.
+
+TECHNICAL EXPERTISE
+Frontend: React, Vue.js, Angular, TypeScript
+Backend: Node.js, Python, Java
+Databases: PostgreSQL, MongoDB, Redis
+Cloud: AWS (EC2, S3, RDS), Azure
+DevOps: Docker, CI/CD, Jenkins, Terraform
+APIs: REST, GraphQL, Microservices
+
+PROFESSIONAL BACKGROUND
+
+Full Stack Developer | WebSolutions Inc. | 2020-Present
+- Developed responsive web applications using React and Node.js
+- Implemented microservices architecture supporting 500k+ monthly users
+- Integrated payment processing systems with 99.9% uptime
+- Automated deployment processes reducing release time by 75%
+- Optimized database performance through indexing and query optimization
+
+Software Engineer | StartupTech | 2018-2020
+- Built e-commerce platform handling $2M+ in annual transactions
+- Designed and maintained RESTful APIs serving mobile applications
+- Created admin dashboard with real-time analytics visualization
+- Participated in code reviews and agile development processes
+- Implemented security best practices and user authentication
+
+EDUCATION
+Bachelor of Science in Computer Engineering | University of Texas | 2018
+
+CERTIFICATIONS
+- AWS Certified Developer
+- MongoDB Certified Developer
+- Scrum Master Certified

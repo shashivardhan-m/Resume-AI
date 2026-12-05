@@ -1,0 +1,26 @@
+# Slim runtime dependencies for the container image.
+# Excludes heavy optional ML (sentence-transformers/torch) and the legacy
+# Streamlit app. Semantic matching degrades gracefully to "Not available".
+# For full semantic matching, build with requirements.txt instead.
+fastapi>=0.110.0
+uvicorn>=0.28.0
+python-multipart>=0.0.9
+python-dotenv>=1.0.0
+pydantic>=2.7.0
+
+PyJWT>=2.8.0
+bcrypt>=4.0.0
+
+google-genai>=3.2.0
+
+SQLAlchemy>=2.0.0
+alembic>=1.13.0
+
+pdfplumber>=0.10.0
+pypdf>=4.0.0
+python-docx>=1.1.0
+reportlab>=4.0.0
+
+scikit-learn>=1.3.0
+pandas>=2.0.0
+numpy>=1.24.0

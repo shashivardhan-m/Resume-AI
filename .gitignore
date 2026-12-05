@@ -1,0 +1,59 @@
+# Environment and Secrets (CRITICAL)
+.env
+.env.local
+*.env
+
+# Databases
+*.db
+*.sqlite3
+resume_ai.db
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+dist/
+build/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+.npm
+*.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Secrets & keys (never commit)
+*.pem
+*.key
+*.p12
+.env.production
+.env.local
+.env.*.local
+
+# Testing / coverage / type caches
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Build / model artifacts
+*.onnx
+*.pt
+*.bin
+.cache/
