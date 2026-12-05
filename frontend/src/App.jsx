@@ -9,6 +9,7 @@ import Results from './pages/Results';
 import Improvement from './pages/Improvement';
 import History from './pages/History';
 import Settings from './pages/Settings';
+import Login from './pages/Login';
 
 const PAGES = {
   dashboard: Dashboard,
@@ -20,12 +21,22 @@ const PAGES = {
 };
 
 function Root() {
-  const { route, toasts, dismissToast } = useApp();
+  const { route, toasts, dismissToast, user, authRequired } = useApp();
 
   if (route === 'landing') {
     return (
       <>
         <Landing />
+        <Toaster toasts={toasts} onDismiss={dismissToast} />
+      </>
+    );
+  }
+
+  // Gate protected pages behind authentication when the API requires it.
+  if (authRequired && !user) {
+    return (
+      <>
+        <Login />
         <Toaster toasts={toasts} onDismiss={dismissToast} />
       </>
     );

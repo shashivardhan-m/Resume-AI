@@ -1,16 +1,29 @@
 """
-Document text extraction and validation module.
-Supports PDF (pdfplumber + PyPDF2 fallback), DOCX (python-docx), and plain text.
-Enforces size and MIME type checks.
+Document text extraction and validation.
+
+Security controls:
+- Extension allow-list AND magic-byte (file signature) verification.
+- Declared MIME type checked against an allow-list when provided.
+- Upload size enforced from validated settings.
+- Encrypted / malformed documents rejected with generic 4xx messages.
+- Uploaded bytes are only parsed in-memory; nothing is ever executed.
 """
 
 import io
 import logging
 from typing import Tuple
+
 from fastapi import UploadFile, HTTPException
-import pdfplumber
+
+from backend.config import settings
 
 logger = logging.getLogger("resume_ai.extractor")
+
+try:
+    import pdfplumber
+except Exception:  # pragma: no cover - optional dependency
+    pdfplumber = None
+
 try:
     import pypdf as pdf_module
 except ImportError:
@@ -18,95 +31,128 @@ except ImportError:
         import PyPDF2 as pdf_module
     except ImportError:
         pdf_module = None
+
 from docx import Document
 
-MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+ALLOWED_MIME = {
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/plain",
+    "text/markdown",
+    "application/octet-stream",  # some clients send this for txt/docx
+    "application/x-pdf",
+}
+_PDF_MAGIC = b"%PDF-"
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+
+def _ext_of(filename: str) -> str:
+    return "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
 
 def validate_file(file: UploadFile) -> str:
-    """Validates the uploaded file extension and returns normalized extension."""
+    """Validate extension and (when present) declared MIME type."""
     filename = file.filename or "resume.pdf"
-    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    ext = _ext_of(filename)
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file format '{ext}'. Allowed formats: PDF, DOCX, TXT."
+            detail="Unsupported file format. Allowed formats: PDF, DOCX, TXT.",
         )
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type and content_type not in ALLOWED_MIME:
+        raise HTTPException(status_code=400, detail="Unsupported content type.")
     return ext
 
 
-def extract_text_from_pdf(content_bytes: bytes) -> str:
-    """Extracts text from PDF bytes using pdfplumber with PyPDF2 fallback."""
-    text_chunks = []
-    
-    # Try pdfplumber first (better layout and column handling)
-    try:
-        with pdfplumber.open(io.BytesIO(content_bytes)) as pdf:
-            for page in pdf.pages:
-                page_text = page.extract_text()
-                if page_text:
-                    text_chunks.append(page_text.strip())
-        if text_chunks:
-            return "\n\n".join(text_chunks)
-    except Exception:
-        pass
+def _verify_signature(ext: str, content: bytes) -> None:
+    """Verify magic bytes match the claimed extension."""
+    if ext == ".pdf":
+        if not content.startswith(_PDF_MAGIC):
+            raise HTTPException(status_code=400, detail="File content is not a valid PDF.")
+    elif ext == ".docx":
+        if not content.startswith(_ZIP_MAGICS):
+            raise HTTPException(status_code=400, detail="File content is not a valid DOCX.")
+    elif ext in {".txt", ".md"}:
+        # Reject binary payloads masquerading as text.
+        if b"\x00" in content[:4096]:
+            raise HTTPException(status_code=400, detail="File content is not valid text.")
 
-    # Fallback to pypdf / PyPDF2
+
+def extract_text_from_pdf(content_bytes: bytes) -> str:
+    """Extract text from PDF bytes; reject encrypted/malformed documents."""
+    text_chunks = []
+
+    if pdfplumber is not None:
+        try:
+            with pdfplumber.open(io.BytesIO(content_bytes)) as pdf:
+                for page in pdf.pages:
+                    page_text = page.extract_text()
+                    if page_text:
+                        text_chunks.append(page_text.strip())
+            if text_chunks:
+                return "\n\n".join(text_chunks)
+        except Exception as e:  # noqa: BLE001
+            # Encrypted PDFs and parse failures are reported generically.
+            logger.warning("pdfplumber failed: %s", type(e).__name__)
+            if "password" in str(e).lower() or "encrypt" in str(e).lower():
+                raise HTTPException(status_code=422, detail="Password-protected PDFs are not supported.")
+
     if pdf_module:
         try:
             reader = pdf_module.PdfReader(io.BytesIO(content_bytes))
+            if getattr(reader, "is_encrypted", False):
+                raise HTTPException(status_code=422, detail="Password-protected PDFs are not supported.")
             for page in reader.pages:
                 t = page.extract_text()
                 if t:
                     text_chunks.append(t.strip())
             if text_chunks:
                 return "\n\n".join(text_chunks)
-        except Exception as e:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Failed to extract text from PDF: {str(e)}"
-            )
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            logger.warning("pypdf failed: %s", type(e).__name__)
+            raise HTTPException(status_code=422, detail="Could not read this PDF. It may be malformed.")
 
     return ""
 
 
 def extract_text_from_docx(content_bytes: bytes) -> str:
-    """Extracts text from DOCX bytes using python-docx."""
+    """Extract text from DOCX bytes; reject malformed/encrypted documents."""
     try:
         doc = Document(io.BytesIO(content_bytes))
         paragraphs = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-        # Also extract table text
         for table in doc.tables:
             for row in table.rows:
                 row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
                 if row_text:
                     paragraphs.append(row_text)
         return "\n\n".join(paragraphs)
-    except Exception as e:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Failed to extract text from DOCX: {str(e)}"
-        )
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("docx parse failed: %s", type(e).__name__)
+        raise HTTPException(status_code=422, detail="Could not read this DOCX. It may be malformed or password-protected.")
 
 
 async def extract_text_from_upload(file: UploadFile) -> Tuple[str, str]:
-    """
-    Reads and validates an UploadFile, extracting cleaned plain text.
-    Returns (extracted_text, filename).
-    """
+    """Read, validate, and extract cleaned plain text from an UploadFile."""
     ext = validate_file(file)
-    content = await file.read(MAX_FILE_SIZE_BYTES + 1)
+    content = await file.read(settings.max_upload_bytes + 1)
 
-    if len(content) > MAX_FILE_SIZE_BYTES:
+    if len(content) > settings.max_upload_bytes:
         logger.warning("upload rejected too_large filename=%s", file.filename)
         raise HTTPException(
-            status_code=400,
-            detail=f"File exceeds maximum allowed size of {MAX_FILE_SIZE_BYTES // (1024 * 1024)}MB."
+            status_code=413,
+            detail=f"File exceeds maximum allowed size of {settings.max_upload_mb}MB.",
         )
-    
+
     if len(content) == 0:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    _verify_signature(ext, content)
 
     extracted_text = ""
     if ext == ".pdf":
@@ -123,7 +169,7 @@ async def extract_text_from_upload(file: UploadFile) -> Tuple[str, str]:
     if not cleaned:
         raise HTTPException(
             status_code=422,
-            detail="Could not extract any readable text from this document. Please ensure it is not a scanned image."
+            detail="Could not extract any readable text. The document may be a scanned image.",
         )
 
     return cleaned, file.filename or "uploaded_resume"

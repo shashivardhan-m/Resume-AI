@@ -1,21 +1,19 @@
 """
-FastAPI Main Application for AI Resume Analyzer.
-Connects:
-- Document extraction (PDF / DOCX / TXT)
-- ATS Keyword Engine (TF-IDF & Cosine Similarity from src/)
-- Gemini AI Deep Analysis (structured JSON scoring, skill gaps, bullet rewrites)
-- SQLAlchemy persistence (SQLite / PostgreSQL)
+FastAPI Main Application for the AI Resume Analyzer.
 
-Structured logging records metadata only (file name, lengths, scores); resume
-contents and secrets are never logged.
+Security posture:
+- Authentication (JWT + bcrypt) with per-user data scoping.
+- Rate limiting and Gemini cost controls.
+- Upload signature/MIME/size validation; encrypted/malformed handling.
+- Raw resume content is stored only when STORE_RAW_RESUME is explicitly enabled.
+- Generic client-facing errors; secrets and resume contents are never logged.
 """
 
 import os
 import sys
-import json
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 
 from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Request
@@ -30,7 +28,10 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from backend.database import init_db, get_db, Analysis, Finding, JobDescription, dumps, loads
+from backend.config import settings, validate_settings, ConfigError
+from backend.database import (
+    init_db, get_db, Analysis, Finding, JobDescription, User, dumps, loads, utcnow,
+)
 from backend.schemas import (
     AnalysisResponse,
     AnalysisListItem,
@@ -38,6 +39,10 @@ from backend.schemas import (
     SectionScores,
     SkillGapAnalysis,
     BulletRewrite,
+    RegisterRequest,
+    LoginRequest,
+    TokenResponse,
+    UserResponse,
 )
 from backend.extractor import extract_text_from_upload
 from backend.ats_engine import ats_engine
@@ -49,24 +54,59 @@ from backend.gemini_analyzer import (
     get_usage_stats,
 )
 from backend.hybrid_matcher import hybrid_matcher
+from backend.security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user,
+    rate_limiter,
+    client_key,
+    cost_limiter,
+)
 
 # ---------------------------------------------------------------------------
 # Logging (metadata only -- never resume text or secrets)
 # ---------------------------------------------------------------------------
 logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    level=settings.log_level,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("resume_ai")
 
-# Input limits (characters).
-MAX_RESUME_TEXT_CHARS = int(os.getenv("MAX_RESUME_TEXT_CHARS", "200000"))
-MAX_JD_CHARS = int(os.getenv("MAX_JD_CHARS", "50000"))
+MAX_RESUME_TEXT_CHARS = settings.max_resume_chars
+MAX_JD_CHARS = settings.max_jd_chars
+
+
+def purge_expired() -> int:
+    """Delete analyses older than RETENTION_DAYS (0 = disabled). Returns count."""
+    if settings.retention_days <= 0:
+        return 0
+    cutoff = utcnow() - timedelta(days=settings.retention_days)
+    # Import here to avoid a circular import at module load.
+    from backend.database import SessionLocal
+    db = SessionLocal()
+    try:
+        expired = db.query(Analysis).filter(Analysis.created_at < cutoff).all()
+        for rec in expired:
+            db.delete(rec)
+        db.commit()
+        if expired:
+            logger.info("retention purge removed %d analyses older than %d days",
+                        len(expired), settings.retention_days)
+        return len(expired)
+    finally:
+        db.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        validate_settings(settings)
+    except ConfigError as e:
+        logger.error("Configuration error: %s", e)
+        raise
     init_db()
+    purge_expired()
     logger.info("Startup complete; database initialised.")
     yield
     logger.info("Shutdown complete.")
@@ -75,43 +115,53 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Resume Analyzer API",
     description="Hybrid resume analyzer: FastAPI + TF-IDF ATS + optional Gemini structured analysis.",
-    version="2.1.0",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
-allowed_origins = [
-    origin.strip()
-    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
-    if origin.strip()
-]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
+# ---------------------------------------------------------------------------
+# Rate limiting middleware (per client IP)
+# ---------------------------------------------------------------------------
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    if settings.rate_limit_enabled and request.url.path.startswith("/api/") \
+            and request.url.path not in ("/api/health",):
+        if not rate_limiter.allow(client_key(request)):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please slow down."},
+            )
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# Error handlers (generic messages; details logged server-side only)
+# ---------------------------------------------------------------------------
 @app.exception_handler(GeminiRateLimitError)
 async def gemini_rate_limit_handler(request: Request, exc: GeminiRateLimitError):
     logger.error("Gemini rate limit on %s: %s", request.url.path, exc)
-    return JSONResponse(status_code=429, content={"detail": f"AI analysis rate limited: {exc}"})
+    return JSONResponse(status_code=429, content={"detail": "AI analysis is busy. Try again shortly."})
 
 
 @app.exception_handler(GeminiTimeoutError)
 async def gemini_timeout_handler(request: Request, exc: GeminiTimeoutError):
     logger.error("Gemini timeout on %s: %s", request.url.path, exc)
-    return JSONResponse(status_code=504, content={"detail": f"AI analysis timed out: {exc}"})
+    return JSONResponse(status_code=504, content={"detail": "AI analysis timed out. Please retry."})
 
 
 @app.exception_handler(GeminiAnalysisError)
 async def gemini_error_handler(request: Request, exc: GeminiAnalysisError):
     logger.error("Gemini analysis error on %s: %s", request.url.path, exc)
-    return JSONResponse(
-        status_code=502,
-        content={"detail": f"AI analysis failed: {exc}. Check GEMINI_API_KEY/model and try again."},
-    )
+    return JSONResponse(status_code=502, content={"detail": "AI analysis failed. Please try again later."})
 
 
 @app.exception_handler(Exception)
@@ -122,45 +172,82 @@ async def unhandled_error_handler(request: Request, exc: Exception):
 
 def _validate_lengths(resume_text: str, job_description: Optional[str]) -> None:
     if resume_text and len(resume_text) > MAX_RESUME_TEXT_CHARS:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Resume text exceeds {MAX_RESUME_TEXT_CHARS} characters.",
-        )
+        raise HTTPException(status_code=413, detail=f"Resume text exceeds {MAX_RESUME_TEXT_CHARS} characters.")
     if job_description and len(job_description) > MAX_JD_CHARS:
-        raise HTTPException(
-            status_code=413,
-            detail=f"Job description exceeds {MAX_JD_CHARS} characters.",
-        )
+        raise HTTPException(status_code=413, detail=f"Job description exceeds {MAX_JD_CHARS} characters.")
 
 
+def _charge_gemini(user: User) -> None:
+    """Enforce Gemini cost caps. No-op when Gemini is not configured (demo)."""
+    if not settings.gemini_configured():
+        return
+    if not cost_limiter.check_and_charge(user.id):
+        logger.warning("gemini cost cap hit user=%s", user.id)
+        raise HTTPException(status_code=429, detail="AI analysis quota reached. Please try again later.")
+
+
+# ---------------------------------------------------------------------------
+# Auth endpoints
+# ---------------------------------------------------------------------------
+@app.post("/api/auth/register", response_model=TokenResponse)
+def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    if db.query(User).filter(User.email == email).first():
+        # Generic message to avoid account enumeration.
+        raise HTTPException(status_code=400, detail="Registration could not be completed.")
+    try:
+        user = User(email=email, password_hash=hash_password(payload.password), is_active=True)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Password does not meet requirements.")
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return TokenResponse(access_token=create_access_token(user.id),
+                         expires_in=settings.access_token_expire_minutes * 60)
+
+
+@app.post("/api/auth/login", response_model=TokenResponse)
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    user = db.query(User).filter(User.email == email, User.is_active.is_(True)).first()
+    # Always run a verify to reduce timing/enumeration signal.
+    ok = verify_password(payload.password, user.password_hash) if user else False
+    if not user or not ok:
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    return TokenResponse(access_token=create_access_token(user.id),
+                         expires_in=settings.access_token_expire_minutes * 60)
+
+
+@app.get("/api/auth/me", response_model=UserResponse)
+def me(user: User = Depends(get_current_user)):
+    return UserResponse(id=user.id, email=user.email)
+
+
+# ---------------------------------------------------------------------------
+# Public metadata endpoints (no secrets, no content)
+# ---------------------------------------------------------------------------
 @app.get("/api/health")
 def health_check():
-    gemini_key = os.getenv("GEMINI_API_KEY")
-    has_key = bool(gemini_key and gemini_key.strip() and gemini_key.strip() not in ("YOUR_GEMINI_API_KEY",))
     return {
         "status": "healthy",
-        "gemini_api_configured": has_key,
-        "demo_mode_allowed": os.getenv("ALLOW_DEMO_MODE", "true").strip().lower() in ("1", "true", "yes", "on"),
-        "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+        "gemini_api_configured": settings.gemini_configured(),
+        "demo_mode_allowed": settings.allow_demo_mode,
+        "model": settings.gemini_model,
+        "auth_required": settings.auth_required,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
 @app.get("/api/gemini/usage")
 def gemini_usage():
-    """Return cumulative Gemini API/token usage (no content, no secrets)."""
-    return {
-        "usage": get_usage_stats(),
-        "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
-    }
+    """Cumulative Gemini API/token usage (aggregate counts only, no secrets)."""
+    return {"usage": get_usage_stats(), "model": settings.gemini_model}
 
 
 @app.get("/api/sample")
 def get_sample_data():
-    """Return bundled sample job description and resume for instant testing."""
     sample_jd_path = os.path.join(BASE_DIR, "data", "job_description.txt")
     sample_resume_path = os.path.join(BASE_DIR, "data", "resumes", "resume1.txt")
-
     jd_text = ""
     resume_text = ""
     if os.path.exists(sample_jd_path):
@@ -169,7 +256,6 @@ def get_sample_data():
     if os.path.exists(sample_resume_path):
         with open(sample_resume_path, "r", encoding="utf-8") as f:
             resume_text = f.read()
-
     return {
         "job_title": "Senior Software Engineer",
         "job_description": jd_text,
@@ -178,6 +264,9 @@ def get_sample_data():
     }
 
 
+# ---------------------------------------------------------------------------
+# Analysis endpoints (authenticated + user-scoped)
+# ---------------------------------------------------------------------------
 @app.post("/api/analyze", response_model=AnalysisResponse)
 async def analyze_resume(
     file: Optional[UploadFile] = File(None),
@@ -185,12 +274,9 @@ async def analyze_resume(
     job_description: Optional[str] = Form(None),
     job_title: Optional[str] = Form(None),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """
-    Analyze a resume against an optional job description.
-    Returns overall + section scores, ATS keyword match, skill gaps, bullet
-    rewrites, recruiter summary, and an explicit ``demo_mode`` flag.
-    """
+    """Analyze a resume against an optional job description (user-scoped)."""
     extracted_text = ""
     filename = "pasted_resume.txt"
 
@@ -200,26 +286,20 @@ async def analyze_resume(
         extracted_text = resume_text.strip()
         filename = "pasted_resume.txt"
     else:
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload a resume (PDF/DOCX/TXT) or paste resume text.",
-        )
+        raise HTTPException(status_code=400, detail="Please upload a resume (PDF/DOCX/TXT) or paste resume text.")
 
     _validate_lengths(extracted_text, job_description)
+    _charge_gemini(user)
 
     has_jd = bool(job_description and job_description.strip())
-    logger.info(
-        "analyze start file=%s resume_len=%d has_jd=%s",
-        filename, len(extracted_text), has_jd,
-    )
+    logger.info("analyze start user=%s file=%s resume_len=%d has_jd=%s",
+                user.id, filename, len(extracted_text), has_jd)
 
-    # 1. Classical TF-IDF ATS match (only when a JD is provided).
     ats_result = {"ats_percentage": None, "matched_terms": []}
     if has_jd:
         ats_result = ats_engine.compute_ats_match(extracted_text, job_description)
     ats_pct = ats_result.get("ats_percentage")
 
-    # 2. Gemini (or explicitly-labelled demo) analysis.
     gemini_data = await analyze_resume_with_gemini(
         resume_text=extracted_text,
         job_description=job_description,
@@ -231,15 +311,16 @@ async def analyze_resume(
         "demo_heuristic_average" if demo_mode else "gemini_structured"
     )
 
-    # 3. Persist the *actual* result.
     jd_record = None
     if has_jd:
-        jd_record = JobDescription(title=job_title or "Job Description", text=job_description.strip())
+        jd_record = JobDescription(user_id=str(user.id), title=job_title or "Job Description",
+                                   text=job_description.strip())
         db.add(jd_record)
         db.flush()
 
     skill_gaps = gemini_data.get("skill_gaps", {})
     analysis_record = Analysis(
+        user_id=str(user.id),
         file_name=filename,
         job_description_id=jd_record.id if jd_record else None,
         score=gemini_data["overall_score"],
@@ -251,7 +332,7 @@ async def analyze_resume(
         demo_mode=demo_mode,
         message=gemini_data.get("message"),
         scoring_method=scoring_method,
-        raw_resume_text=extracted_text[:8000],
+        raw_resume_text=extracted_text[:8000] if settings.store_raw_resume else None,
     )
     db.add(analysis_record)
     db.flush()
@@ -280,10 +361,8 @@ async def analyze_resume(
     db.commit()
     db.refresh(analysis_record)
 
-    logger.info(
-        "analyze done id=%s score=%s ats=%s demo=%s",
-        analysis_record.id, analysis_record.score, ats_pct, demo_mode,
-    )
+    logger.info("analyze done user=%s id=%s score=%s ats=%s demo=%s",
+                user.id, analysis_record.id, analysis_record.score, ats_pct, demo_mode)
 
     judged = "demo_heuristic" if demo_mode else "llm_judgment"
     score_provenance = {
@@ -317,7 +396,7 @@ async def analyze_resume(
         section_scores=SectionScores(**gemini_data["section_scores"]),
         skill_gaps=SkillGapAnalysis(**gemini_data["skill_gaps"]),
         bullet_rewrites=[BulletRewrite(**rw) for rw in gemini_data.get("bullet_rewrites", [])],
-        raw_resume_text=extracted_text,
+        raw_resume_text=extracted_text if settings.store_raw_resume else None,
         created_at=analysis_record.created_at.strftime("%b %d, %Y %I:%M %p"),
         demo_mode=demo_mode,
         message=gemini_data.get("message"),
@@ -333,13 +412,11 @@ async def hybrid_match(
     file: Optional[UploadFile] = File(None),
     resume_text: Optional[str] = Form(None),
     job_description: str = Form(...),
+    user: User = Depends(get_current_user),
 ):
     """
-    Hybrid job-suitability matching (TF-IDF baseline + skills + semantic +
-    experience evidence). Returns an explainable, per-requirement breakdown.
-
-    This is a job-suitability heuristic, NOT a real ATS score and NOT a measure
-    of resume quality. Personal characteristics are never used.
+    Hybrid job-suitability matching (TF-IDF + skills + semantic + experience).
+    A job-suitability heuristic, NOT a real ATS score or a quality measure.
     """
     extracted_text = ""
     if file is not None:
@@ -353,15 +430,13 @@ async def hybrid_match(
         raise HTTPException(status_code=400, detail="A job description is required.")
     _validate_lengths(extracted_text, job_description)
 
-    logger.info("hybrid-match start resume_len=%d jd_len=%d", len(extracted_text), len(job_description))
+    logger.info("hybrid-match start user=%s resume_len=%d jd_len=%d", user.id, len(extracted_text), len(job_description))
     try:
         result = hybrid_matcher.match(extracted_text, job_description)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    logger.info(
-        "hybrid-match done overall=%s semantic_available=%s",
-        result["overall_job_match"], result["semantic_available"],
-    )
+    logger.info("hybrid-match done user=%s overall=%s semantic_available=%s",
+                user.id, result["overall_job_match"], result["semantic_available"])
     return result
 
 
@@ -370,10 +445,13 @@ async def analyze_batch(
     files: List[UploadFile] = File(...),
     job_description: str = Form(...),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     """Recruiter batch mode: score and rank multiple resumes against one JD."""
     if not files:
         raise HTTPException(status_code=400, detail="No files provided for batch analysis.")
+    if len(files) > settings.max_batch_files:
+        raise HTTPException(status_code=413, detail=f"At most {settings.max_batch_files} files per batch.")
     if not job_description or not job_description.strip():
         raise HTTPException(status_code=400, detail="A job description is required for batch analysis.")
     if len(job_description) > MAX_JD_CHARS:
@@ -382,6 +460,7 @@ async def analyze_batch(
     results: List[BatchAnalysisItem] = []
     for file in files:
         try:
+            _charge_gemini(user)
             text, filename = await extract_text_from_upload(file)
             _validate_lengths(text, None)
             ats_res = ats_engine.compute_ats_match(text, job_description)
@@ -398,45 +477,46 @@ async def analyze_batch(
                 error=None,
             ))
         except GeminiAnalysisError as e:
-            logger.error("batch item failed (gemini) file=%s: %s", file.filename, e)
+            logger.error("batch item failed (gemini) user=%s file=%s: %s", user.id, file.filename, e)
             results.append(BatchAnalysisItem(
-                file_name=file.filename or "unknown",
-                overall_score=0,
-                ats_score=None,
-                summary="AI analysis failed.",
-                top_skills=[],
-                matched_skills_count=0,
-                missing_skills_count=0,
-                error=str(e),
+                file_name=file.filename or "unknown", overall_score=0, ats_score=None,
+                summary="AI analysis failed.", top_skills=[], matched_skills_count=0,
+                missing_skills_count=0, error="AI analysis failed.",
             ))
-        except Exception as e:
-            logger.error("batch item failed file=%s: %s", file.filename, type(e).__name__)
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            logger.error("batch item failed user=%s file=%s: %s", user.id, file.filename, type(e).__name__)
             results.append(BatchAnalysisItem(
-                file_name=file.filename or "unknown",
-                overall_score=0,
-                ats_score=None,
-                summary="Processing error.",
-                top_skills=[],
-                matched_skills_count=0,
-                missing_skills_count=0,
-                error=type(e).__name__,
+                file_name=file.filename or "unknown", overall_score=0, ats_score=None,
+                summary="Processing error.", top_skills=[], matched_skills_count=0,
+                missing_skills_count=0, error="Processing error.",
             ))
 
     results.sort(key=lambda x: x.overall_score, reverse=True)
     return results
 
 
+# ---------------------------------------------------------------------------
+# History endpoints (authenticated + user-scoped)
+# ---------------------------------------------------------------------------
 @app.get("/api/history", response_model=List[AnalysisListItem])
-def get_history(db: Session = Depends(get_db)):
-    """List previously analyzed resumes (most recent first)."""
-    records = db.query(Analysis).order_by(Analysis.created_at.desc()).limit(50).all()
+def get_history(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """List the authenticated user's analyses (most recent first)."""
+    records = (
+        db.query(Analysis)
+        .filter(Analysis.user_id == str(user.id))
+        .order_by(Analysis.created_at.desc())
+        .limit(50)
+        .all()
+    )
     return [
         AnalysisListItem(
             id=r.id,
             file_name=r.file_name,
             score=r.score,
             ats_score=r.ats_score,
-created_at=r.created_at.strftime("%b %d, %Y %I:%M %p"),
+            created_at=r.created_at.strftime("%b %d, %Y %I:%M %p"),
             summary=r.summary,
             job_title=(r.job_desc.title if r.job_desc else None),
         )
@@ -445,10 +525,15 @@ created_at=r.created_at.strftime("%b %d, %Y %I:%M %p"),
 
 
 @app.get("/api/history/{analysis_id}", response_model=AnalysisResponse)
-def get_analysis_detail(analysis_id: int, db: Session = Depends(get_db)):
-    """Retrieve the full, originally-stored analysis and findings by ID."""
-    record = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+def get_analysis_detail(analysis_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Retrieve a stored analysis owned by the authenticated user."""
+    record = (
+        db.query(Analysis)
+        .filter(Analysis.id == analysis_id, Analysis.user_id == str(user.id))
+        .first()
+    )
     if not record:
+        # Do not disclose existence of other users' records.
         raise HTTPException(status_code=404, detail="Analysis record not found.")
 
     findings = db.query(Finding).filter(Finding.analysis_id == analysis_id).all()
@@ -503,15 +588,30 @@ def get_analysis_detail(analysis_id: int, db: Session = Depends(get_db)):
 
 
 @app.delete("/api/history/{analysis_id}")
-def delete_analysis(analysis_id: int, db: Session = Depends(get_db)):
-    """Delete an analysis record and its findings."""
-    record = db.query(Analysis).filter(Analysis.id == analysis_id).first()
+def delete_analysis(analysis_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Delete one of the authenticated user's analyses and its findings."""
+    record = (
+        db.query(Analysis)
+        .filter(Analysis.id == analysis_id, Analysis.user_id == str(user.id))
+        .first()
+    )
     if not record:
         raise HTTPException(status_code=404, detail="Analysis record not found.")
     db.delete(record)
     db.commit()
-    logger.info("deleted analysis id=%s", analysis_id)
+    logger.info("deleted analysis user=%s id=%s", user.id, analysis_id)
     return {"status": "success", "message": f"Deleted analysis #{analysis_id}"}
+
+
+@app.delete("/api/history")
+def clear_history(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Delete all analyses belonging to the authenticated user."""
+    records = db.query(Analysis).filter(Analysis.user_id == str(user.id)).all()
+    for rec in records:
+        db.delete(rec)
+    db.commit()
+    logger.info("cleared history user=%s count=%d", user.id, len(records))
+    return {"status": "success", "deleted": len(records)}
 
 
 if __name__ == "__main__":

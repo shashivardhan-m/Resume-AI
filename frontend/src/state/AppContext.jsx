@@ -1,9 +1,12 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { analyzeResume, hybridMatch } from '../lib/api';
+import {
+  analyzeResume, hybridMatch, login as apiLogin, register as apiRegister,
+  logout as apiLogout, getMe, getHealth, getToken,
+} from '../lib/api';
 
 const AppContext = createContext(null);
 
-const ROUTES = ['landing', 'dashboard', 'analyze', 'results', 'improvement', 'history', 'settings'];
+const ROUTES = ['landing', 'login', 'dashboard', 'analyze', 'results', 'improvement', 'history', 'settings'];
 
 function readRoute() {
   const raw = (window.location.hash || '').replace(/^#\/?/, '').trim();
@@ -32,6 +35,51 @@ export function AppProvider({ children }) {
   const [error, setError] = useState(null);
   const [toasts, setToasts] = useState([]);
   const [settings, setSettings] = useState(loadSettings);
+  const [user, setUser] = useState(null);
+  const [authRequired, setAuthRequired] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const h = await getHealth();
+        if (active) setAuthRequired(Boolean(h.auth_required));
+      } catch {
+        /* offline: leave defaults */
+      }
+      if (getToken()) {
+        try {
+          const me = await getMe();
+          if (active) setUser(me);
+        } catch {
+          apiLogout();
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
+  const login = useCallback(async (email, password) => {
+    await apiLogin(email, password);
+    const me = await getMe();
+    setUser(me);
+    navigate('dashboard');
+    pushToast('Signed in.', 'success');
+  }, [navigate, pushToast]);
+
+  const register = useCallback(async (email, password) => {
+    await apiRegister(email, password);
+    const me = await getMe();
+    setUser(me);
+    navigate('dashboard');
+    pushToast('Account created.', 'success');
+  }, [navigate, pushToast]);
+
+  const logout = useCallback(() => {
+    apiLogout();
+    setUser(null);
+    navigate('landing');
+  }, [navigate]);
 
   useEffect(() => {
     const onHash = () => setRoute(readRoute());
@@ -119,8 +167,10 @@ export function AppProvider({ children }) {
     () => ({
       route, navigate, result, setResult, analyzing, error, setError,
       toasts, pushToast, dismissToast, settings, updateSettings, runAnalysis,
+      user, authRequired, login, register, logout,
     }),
-    [route, navigate, result, analyzing, error, toasts, pushToast, dismissToast, settings, updateSettings, runAnalysis],
+    [route, navigate, result, analyzing, error, toasts, pushToast, dismissToast, settings, updateSettings, runAnalysis,
+      user, authRequired, login, register, logout],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

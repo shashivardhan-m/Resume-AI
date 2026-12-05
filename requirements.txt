@@ -5,11 +5,16 @@ python-multipart>=0.0.9
 python-dotenv>=1.0.0
 pydantic>=2.7.0
 
+# Auth & security
+PyJWT>=2.8.0
+bcrypt>=4.0.0
+
 # Gemini AI SDK
 google-genai>=3.2.0
 
 # Database & ORM
 SQLAlchemy>=2.0.0
+alembic>=1.13.0
 
 # Document Parsing
 pdfplumber>=0.10.0

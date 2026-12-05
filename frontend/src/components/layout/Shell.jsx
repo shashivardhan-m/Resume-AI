@@ -56,7 +56,7 @@ function HealthBadge() {
 }
 
 export default function Shell({ children }) {
-  const { route, navigate } = useApp();
+  const { route, navigate, user, logout } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => { setMobileOpen(false); }, [route]);
@@ -127,6 +127,16 @@ export default function Shell({ children }) {
           <IconButton icon={Menu} label="Open menu" className="lg:hidden" onClick={() => setMobileOpen(true)} />
           <h1 className="flex-1 truncate text-base font-semibold text-slate-900">{TITLES[route] || 'ResumeAI'}</h1>
           <HealthBadge />
+          {user && (
+            <button
+              type="button"
+              onClick={logout}
+              title={user.email}
+              className="hidden max-w-[10rem] truncate rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 sm:inline-flex"
+            >
+              {user.email} · Sign out
+            </button>
+          )}
           <Button variant="secondary" size="sm" icon={Plus} className="hidden sm:inline-flex" onClick={() => navigate('analyze')}>
             New
           </Button>
