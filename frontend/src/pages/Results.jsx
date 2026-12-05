@@ -4,16 +4,14 @@ import {
 } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import {
-  Badge, Bar, Button, Card, CardContent, CardHeader, CardTitle, Chip, EmptyState,
+  Badge, Button, Card, CardContent, CardHeader, CardTitle, Chip, EmptyState,
   ScoreRing, SectionHeading,
 } from '../components/ui';
-
-const SECTION_LABELS = {
-  impact_and_metrics: 'Impact & metrics',
-  skills_alignment: 'Skills alignment',
-  structure_and_formatting: 'Structure & formatting',
-  role_relevance: 'Role relevance',
-};
+import ProvenanceBadge from '../components/explain/ProvenanceBadge';
+import ScoreBreakdown from '../components/explain/ScoreBreakdown';
+import SkillMatchMatrix from '../components/explain/SkillMatchMatrix';
+import MissingSkillsPanel from '../components/explain/MissingSkillsPanel';
+import RecommendationCard from '../components/explain/RecommendationCard';
 
 export default function Results() {
   const { result, navigate, settings } = useApp();
@@ -38,6 +36,19 @@ export default function Results() {
   const matched = gaps.matched_skills || [];
   const missing = gaps.missing_skills || [];
   const recommended = gaps.recommended_skills || [];
+
+  const overallSource = result.demo_mode ? 'demo_heuristic' : 'llm_judgment';
+  const sectionSource = result.demo_mode ? 'demo_heuristic' : 'llm_judgment';
+  const measuredBreakdown = result.hybrid_score_breakdown || [];
+  const hybridProv = result.hybrid_score_provenance || {};
+  const measuredOverallSource = hybridProv.overall_job_match === 'measured' ? 'measured' : overallSource;
+  const measuredOverall = measuredBreakdown.length
+    ? measuredBreakdown.reduce((a, b) => a + (b.contribution || 0), 0)
+    : null;
+  const skillMatches = result.skill_matches || [];
+  const semanticMatches = result.semantic_matches || [];
+  const missingDetail = result.missing_skills_detail || [];
+  const rewrites = result.bullet_rewrites || [];
 
   return (
     <div className="space-y-6">
@@ -70,6 +81,7 @@ export default function Results() {
         <Card className="flex flex-col items-center justify-center p-6">
           <ScoreRing value={result.overall_score} label="Job match" />
           <p className="mt-2 text-center text-xs text-slate-400">Overall job-suitability</p>
+          <div className="mt-2"><ProvenanceBadge source={overallSource} /></div>
         </Card>
         <Card className="flex flex-col justify-center p-5">
           <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-400"><Gauge className="h-4 w-4" /> ATS keyword</div>
@@ -89,21 +101,20 @@ export default function Results() {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Section breakdown */}
+        {/* Score breakdown (measured + LLM, clearly separated) */}
         <Card className="lg:col-span-2">
-          <CardHeader><CardTitle>Section-by-section breakdown</CardTitle></CardHeader>
-          <CardContent className="space-y-4">
-            {Object.entries(SECTION_LABELS).map(([key, label]) => (
-              <div key={key}>
-                <div className="mb-1.5 flex items-center justify-between text-sm">
-                  <span className="text-slate-600">{label}</span>
-                  <span className="font-medium text-slate-800">{sections[key] == null ? '—' : `${sections[key]}/100`}</span>
-                </div>
-                <Bar value={sections[key]} />
-              </div>
-            ))}
+          <CardHeader><CardTitle>Score breakdown</CardTitle></CardHeader>
+          <CardContent>
+            <ScoreBreakdown
+              overall={measuredOverall != null ? measuredOverall : result.overall_score}
+              overallSource={measuredOverall != null ? measuredOverallSource : overallSource}
+              breakdown={measuredBreakdown}
+              breakdownNote={hybridProv.note}
+              sectionScores={sections}
+              sectionSource={sectionSource}
+            />
             {result.scoring_method && (
-              <p className="pt-1 text-[11px] text-slate-400">Scoring method: {result.scoring_method}</p>
+              <p className="mt-3 text-[11px] text-slate-400">Scoring method: {result.scoring_method}</p>
             )}
           </CardContent>
         </Card>
@@ -152,6 +163,42 @@ export default function Results() {
           )}
         </CardContent>
       </Card>
+
+      {/* Skill match evidence */}
+      {(skillMatches.length > 0 || semanticMatches.length > 0) && (
+        <Card>
+          <CardHeader><CardTitle>Skill match evidence</CardTitle></CardHeader>
+          <CardContent>
+            <p className="mb-3 text-xs text-slate-400">
+              Exact = skill name appears in both resume and JD. Semantic = embedding similarity above threshold, not an exact name match.
+            </p>
+            <SkillMatchMatrix matches={skillMatches} semanticMatches={semanticMatches} />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Missing skills with rationale + false-positive toggle */}
+      {missingDetail.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle>Missing skills — why flagged</CardTitle></CardHeader>
+          <CardContent>
+            <p className="mb-3 text-xs text-slate-400">
+              A missing skill is not proof you lack it. Mark any that are incorrect to keep them out of your review.
+            </p>
+            <MissingSkillsPanel items={missingDetail} analysisId={result.id} />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Rewrite recommendations */}
+      {rewrites.length > 0 && (
+        <Card>
+          <CardHeader><CardTitle>Bullet recommendations</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            {rewrites.map((b, i) => <RecommendationCard key={i} bullet={b} />)}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Requirement-level (from hybrid) */}
       {result.hybrid_requirements?.length > 0 && (

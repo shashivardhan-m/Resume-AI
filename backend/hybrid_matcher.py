@@ -1,29 +1,25 @@
 """
-Hybrid resume<->job matching engine.
+Hybrid resume<->job matching engine with explainability.
 
-This module *upgrades* the classical TF-IDF baseline (``backend.ats_engine``)
-with a configurable, explainable hybrid matcher. The TF-IDF cosine result is
-kept as one component (the baseline) and combined with:
+The classical TF-IDF baseline (``backend.ats_engine``) is kept as one component.
+This module adds a configurable, explainable hybrid matcher whose output is
+grounded in evidence and clearly separates *measured* signals from *LLM*
+judgments elsewhere in the app.
 
-1. TF-IDF keyword similarity            (baseline, kept as-is)
-2. Technical skill extraction           (alias-aware catalog)
-3. Exact skill matching                 (set overlap)
-4. Semantic similarity                  (Sentence Transformers, section-level)
-5. Missing skill identification         (JD skills absent from resume)
-6. Experience / qualification matching  (only where evidence exists)
-7. Explainable, per-requirement scores
+Every skill match / missing skill / score component carries:
+- what was detected, where (verbatim resume evidence), which JD requirement it
+  relates to, why it matters, and how to improve;
+- a match type (``exact`` or ``semantic``) and a confidence/similarity measure
+  whose meaning is stated explicitly.
 
 Design guarantees
 -----------------
 * No arbitrary constant is multiplied onto cosine similarity; every component
   is a documented ratio in [0, 1] (reported as 0-100).
 * The score is a *job-suitability* heuristic, NOT a real ATS score and NOT a
-  measure of resume quality. Resume quality is intentionally out of scope.
-* Personal characteristics (name, gender, location, photo, ...) are never read
-  or scored; only skills, experience evidence and qualifications are used.
-* The embedding model is configurable (``SENTENCE_TRANSFORMER_MODEL``) and
-  loaded once (cached). If it cannot be loaded/downloaded, semantic scoring is
-  disabled and the overall score is recomputed from the remaining components.
+  measure of resume quality. Personal characteristics are never read or scored.
+* The embedding model is configurable and cached; if it cannot load, semantic
+  scoring is disabled and the overall score is recomputed from the rest.
 """
 
 from __future__ import annotations
@@ -42,13 +38,18 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = os.getenv("SENTENCE_TRANSFORMER_MODEL", "all-MiniLM-L6-v2")
 
+# Meaning strings shown in the UI next to confidence values.
+CONFIDENCE_MEANING = {
+    "exact": "Exact alias match (confidence 1.0): the skill name or a known alias appears verbatim in both the resume and the job description.",
+    "semantic": "Semantic cosine similarity (0-1): how close the resume text is in meaning to the requirement. Higher = more similar. This is a measured embedding similarity, not a probability or a hiring decision.",
+}
+
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 @dataclass
 class HybridWeights:
-    """Configurable component weights (need not sum to 1; renormalised)."""
     keyword: float = 0.25
     skill: float = 0.35
     semantic: float = 0.30
@@ -58,7 +59,6 @@ class HybridWeights:
         avail = {k: getattr(self, k) for k in available}
         total = sum(v for v in avail.values() if v > 0)
         if total <= 0:
-            # Equal weights fallback.
             n = len(available) or 1
             return {k: 1.0 / n for k in available}
         return {k: (v / total if v > 0 else 0.0) for k, v in avail.items()}
@@ -69,7 +69,7 @@ class HybridConfig:
     weights: HybridWeights = field(default_factory=HybridWeights)
     model_name: str = DEFAULT_MODEL
     max_requirements: int = 12
-    semantic_min_requirements: int = 1
+    semantic_threshold: float = 0.35
 
     @classmethod
     def from_env(cls) -> "HybridConfig":
@@ -81,14 +81,13 @@ class HybridConfig:
                 experience=float(os.getenv("W_EXPERIENCE", "0.10")),
             ),
             model_name=os.getenv("SENTENCE_TRANSFORMER_MODEL", DEFAULT_MODEL),
+            semantic_threshold=float(os.getenv("SEMANTIC_THRESHOLD", "0.35")),
         )
 
 
 # ---------------------------------------------------------------------------
 # Technical skill catalog (alias-aware)
 # ---------------------------------------------------------------------------
-# Canonical skill -> aliases (lower-case). Matching is token/regex based so
-# that c++, c#, .net, node.js and ci/cd are preserved.
 SKILL_CATALOG: Dict[str, List[str]] = {
     "python": ["python", "py"],
     "javascript": ["javascript", "js"],
@@ -134,16 +133,13 @@ SKILL_CATALOG: Dict[str, List[str]] = {
     "testing": ["unit testing", "pytest", "jest", "test automation"],
 }
 
-# Pre-compile alias patterns (word-ish boundaries that keep +/#/. intact).
 _ALIAS_PATTERNS: List[Tuple[str, re.Pattern]] = []
 for _skill, _aliases in SKILL_CATALOG.items():
     for _alias in _aliases:
-        _escaped = re.escape(_alias)
-        _ALIAS_PATTERNS.append((_skill, re.compile(rf"(?<![a-z0-9]){_escaped}(?![a-z0-9])")))
+        _ALIAS_PATTERNS.append((_skill, re.compile(rf"(?<![a-z0-9]){re.escape(_alias)}(?![a-z0-9])")))
 
 
 def extract_skills(text: str) -> List[str]:
-    """Return canonical skills detected in ``text`` (alias-aware)."""
     if not text:
         return []
     low = text.lower()
@@ -152,6 +148,25 @@ def extract_skills(text: str) -> List[str]:
         if skill not in found and pattern.search(low):
             found.append(skill)
     return found
+
+
+def _skill_patterns(skill: str) -> List[re.Pattern]:
+    return [p for s, p in _ALIAS_PATTERNS if s == skill]
+
+
+def find_evidence(text: str, skill: str) -> Optional[str]:
+    """Return the first verbatim line in ``text`` that mentions ``skill``."""
+    if not text:
+        return None
+    pats = _skill_patterns(skill)
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if any(p.search(low) for p in pats):
+            return line
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -167,12 +182,6 @@ _SECTION_HEADINGS = {
 
 
 def split_sections(text: str) -> Dict[str, str]:
-    """Split resume text into coarse sections by heading keywords.
-
-    Lines before the first recognised heading (typically name/contact/title) are
-    placed in a ``header`` bucket which is excluded from semantic scoring so
-    that personal characteristics never influence the match.
-    """
     sections: Dict[str, List[str]] = {}
     current = "header"
     seen_heading = False
@@ -204,8 +213,6 @@ _REQ_KEYWORDS = re.compile(
     re.IGNORECASE,
 )
 
-
-# JD lines that are section headings rather than actual requirements.
 _REQ_STOP_LINES = {
     "requirements", "requirement", "responsibilities", "qualifications", "skills",
     "nice to have", "preferred", "what you'll do", "what you will do", "about the role",
@@ -213,7 +220,6 @@ _REQ_STOP_LINES = {
 
 
 def extract_requirements(jd: str, max_items: int = 12) -> List[str]:
-    """Extract requirement-like lines/sentences from a job description."""
     if not jd:
         return []
     chunks: List[str] = []
@@ -223,12 +229,10 @@ def extract_requirements(jd: str, max_items: int = 12) -> List[str]:
             continue
         if line.lower().strip(":# ") in _REQ_STOP_LINES:
             continue
-        # Split long lines into sentences.
         for sent in re.split(r"(?<=[.!?])\s+", line):
             sent = sent.strip()
             if len(sent) >= 8 and _REQ_KEYWORDS.search(sent) and sent.lower().strip(":# ") not in _REQ_STOP_LINES:
                 chunks.append(sent)
-    # De-duplicate while preserving order.
     seen = set()
     unique = []
     for c in chunks:
@@ -236,6 +240,12 @@ def extract_requirements(jd: str, max_items: int = 12) -> List[str]:
             seen.add(c.lower())
             unique.append(c)
     return unique[:max_items]
+
+
+def requirement_for_skill(jd: str, skill: str) -> Optional[str]:
+    """Return the JD line that mentions ``skill`` (the related requirement)."""
+    ev = find_evidence(jd, skill)
+    return ev if ev else skill
 
 
 # ---------------------------------------------------------------------------
@@ -246,10 +256,8 @@ _YEARS_RE = re.compile(r"(\d{1,2})\+?\s*(?:years|yrs)", re.IGNORECASE)
 
 
 def _resume_years(text: str) -> Optional[float]:
-    """Best-effort total years of experience from explicit mentions or ranges."""
     explicit = [int(m) for m in _YEARS_RE.findall(text)]
     years = max(explicit) if explicit else 0.0
-    # Compute from ranges like "2019 - 2023" or "2019 - present".
     for m in re.finditer(r"((?:19|20)\d{2})\s*[-–to]+\s*((?:19|20)\d{2}|present|current)", text, re.IGNORECASE):
         start = int(m.group(1))
         end_raw = m.group(2).lower()
@@ -288,7 +296,6 @@ _MODEL_CACHE: Dict[str, Any] = {}
 
 
 def get_embedding_model(name: str):
-    """Load and cache a SentenceTransformer; return ``None`` on failure."""
     if name in _MODEL_CACHE:
         return _MODEL_CACHE[name]
     try:
@@ -297,9 +304,9 @@ def get_embedding_model(name: str):
         _MODEL_CACHE[name] = model
         logger.info("Loaded embedding model '%s'.", name)
         return model
-    except Exception as e:  # pragma: no cover - depends on environment
+    except Exception as e:  # pragma: no cover
         logger.warning("Embedding model '%s' unavailable: %s", name, type(e).__name__)
-        _MODEL_CACHE[name] = None  # cache the failure to avoid repeated attempts
+        _MODEL_CACHE[name] = None
         return None
 
 
@@ -318,8 +325,6 @@ def _cosine(a, b) -> float:
 # Hybrid matcher
 # ---------------------------------------------------------------------------
 class HybridMatcher:
-    """Configurable, explainable hybrid resume<->job matcher."""
-
     def __init__(self, config: Optional[HybridConfig] = None):
         self.config = config or HybridConfig.from_env()
         self.preprocessor = TextPreprocessor()
@@ -328,14 +333,12 @@ class HybridMatcher:
         self._model = None
         self._model_loaded = False
 
-    # -- model (lazy, cached) ---------------------------------------------
     def _get_model(self):
         if not self._model_loaded:
             self._model = get_embedding_model(self.config.model_name)
             self._model_loaded = True
         return self._model
 
-    # -- keyword (baseline TF-IDF) ----------------------------------------
     def _keyword_score(self, resume_text: str, jd_text: str) -> float:
         clean_jd = self.preprocessor.preprocess(jd_text)
         clean_res = self.preprocessor.preprocess(resume_text)
@@ -345,72 +348,111 @@ class HybridMatcher:
         raw = float(self.calculator.cosine_similarity_score(matrix[0], matrix[1]))
         return round(max(0.0, min(1.0, raw)) * 100.0, 1)
 
-    # -- semantic (section-level) -----------------------------------------
-    def _semantic_scores(self, resume_sections: Dict[str, str], requirements: List[str]):
-        """Return (per-requirement semantic scores 0-1, model_name_or_None)."""
+    def _semantic(self, resume_sections: Dict[str, str], requirements: List[str]):
+        """Return (scores01, best_section_names, model_name)."""
         model = self._get_model()
         if model is None or not requirements:
-            return [None] * len(requirements), None
-        # Encode each resume section once (section-level, not full doc).
-        # The personal ``header`` section is excluded so names/contact never count.
+            return [None] * len(requirements), [None] * len(requirements), None
         sec_names = [n for n in resume_sections.keys() if n != "header"]
         sec_texts = [resume_sections[n] for n in sec_names]
         if not sec_texts:
-            return [None] * len(requirements), self.config.model_name
+            return [None] * len(requirements), [None] * len(requirements), self.config.model_name
         try:
             sec_emb = model.encode(sec_texts, normalize_embeddings=True, convert_to_numpy=True)
             req_emb = model.encode(requirements, normalize_embeddings=True, convert_to_numpy=True)
         except Exception as e:  # pragma: no cover
             logger.warning("Embedding failed: %s", type(e).__name__)
-            return [None] * len(requirements), None
-        scores = []
+            return [None] * len(requirements), [None] * len(requirements), None
+        scores, best = [], []
         for r_idx in range(len(requirements)):
-            best = 0.0
+            best_s, best_i = 0.0, 0
             for s_idx in range(len(sec_names)):
-                # Skip the education section for generic requirement matching
-                # unless the requirement is about qualifications.
-                best = max(best, _cosine(req_emb[r_idx], sec_emb[s_idx]))
-            scores.append(round(best, 4))
-        return scores, self.config.model_name
+                c = _cosine(req_emb[r_idx], sec_emb[s_idx])
+                if c > best_s:
+                    best_s, best_i = c, s_idx
+            scores.append(round(best_s, 4))
+            best.append(sec_names[best_i] if sec_names else None)
+        return scores, best, self.config.model_name
 
-    # -- main entry --------------------------------------------------------
     def match(self, resume_text: str, job_description: str) -> Dict[str, Any]:
         if not resume_text or not job_description:
             raise ValueError("resume_text and job_description are required")
 
         sections = split_sections(resume_text)
         requirements = extract_requirements(job_description, self.config.max_requirements)
-
-        # Resume body with the personal header removed; used for keyword scoring
-        # so names/contact never affect any component. Falls back to full text.
         resume_body = "\n".join(v for k, v in sections.items() if k != "header") or resume_text
-
-        # If the resume has no recognisable sections, expose the whole body as a
-        # single section so semantic matching still functions.
         if not any(k != "header" for k in sections):
             sections = dict(sections)
             sections["resume"] = resume_body
 
-        # 1. Keyword (baseline TF-IDF cosine * 100, no arbitrary constant).
         keyword = self._keyword_score(resume_body, job_description)
 
-        # 2/3/5. Skills: extraction + exact matching + missing.
         resume_skills = set(extract_skills(resume_text))
         jd_skills = set(extract_skills(job_description))
-        matched_skills = sorted(resume_skills & jd_skills)
-        missing_skills = sorted(jd_skills - resume_skills)
+
+        sem_scores, sem_sections, model_used = self._semantic(sections, requirements)
+        # Map each requirement to its semantic score + best matching section text.
+        req_sem: Dict[str, Tuple[Optional[float], Optional[str]]] = {}
+        for req, sc, sec in zip(requirements, sem_scores, sem_sections):
+            req_sem[req] = (sc, sections.get(sec) if sec else None)
+
+        # --- Skill matches (exact) + semantic coverage + missing detail ---
+        skill_matches: List[Dict[str, Any]] = []
+        semantic_matches: List[Dict[str, Any]] = []
+        missing_detail: List[Dict[str, Any]] = []
+        matched_skills: List[str] = []
+        missing_skills: List[str] = []
+
+        for skill in sorted(jd_skills):
+            jd_req = requirement_for_skill(job_description, skill)
+            resume_ev = find_evidence(resume_text, skill)
+            if skill in resume_skills:
+                matched_skills.append(skill)
+                skill_matches.append({
+                    "skill": skill,
+                    "match_type": "exact",
+                    "confidence": 1.0,
+                    "confidence_meaning": CONFIDENCE_MEANING["exact"],
+                    "resume_evidence": resume_ev,
+                    "jd_requirement": jd_req,
+                    "why_it_matters": f"The job description asks for {skill}; the resume shows it, so it is a direct match.",
+                    "how_to_improve": f"Keep {skill} visible and add a concrete, verifiable example of using it.",
+                })
+                continue
+            # Not exact: check semantic coverage via the requirement that mentions it.
+            sc, best_sec_text = req_sem.get(jd_req, (None, None))
+            if sc is not None and sc >= self.config.semantic_threshold:
+                semantic_matches.append({
+                    "skill": skill,
+                    "match_type": "semantic",
+                    "confidence": sc,
+                    "confidence_meaning": CONFIDENCE_MEANING["semantic"],
+                    "resume_evidence": best_sec_text,
+                    "jd_requirement": jd_req,
+                    "why_it_matters": f"The requirement mentions {skill}; the resume is semantically close but does not name it exactly.",
+                    "how_to_improve": f"State {skill} explicitly if you have used it, with a verifiable example.",
+                })
+            else:
+                missing_skills.append(skill)
+                missing_detail.append({
+                    "skill": skill,
+                    "jd_requirement": jd_req,
+                    "why_missing": (
+                        f"'{skill}' is required by the job description but was not found verbatim in the resume"
+                        + (" and no resume section was semantically close enough." if sc is not None else ".")
+                    ),
+                    "can_be_false_positive": True,
+                })
+
         skill_component = (len(matched_skills) / len(jd_skills) * 100.0) if jd_skills else None
 
-        # 4. Semantic per requirement (section-level).
-        sem_scores01, model_used = self._semantic_scores(sections, requirements)
-
-        # 6. Experience / qualification evidence (only where JD states it).
+        # --- Experience / qualification evidence ---
         exp_evidence: List[Dict[str, Any]] = []
         resume_years = _resume_years(resume_text)
         resume_degree = _resume_degree_level(resume_text)
         exp_met = 0
         exp_total = 0
-        for req, sem in zip(requirements, sem_scores01):
+        for req, sem in zip(requirements, sem_scores):
             req_years = _requirement_years(req)
             req_degree = _requirement_degree(req)
             item: Dict[str, Any] = {"requirement": req, "semantic": sem}
@@ -431,7 +473,7 @@ class HybridMatcher:
             exp_evidence.append(item)
         experience_component = (exp_met / exp_total * 100.0) if exp_total else None
 
-        # Per-requirement combined score (exact skill + semantic + experience).
+        # --- Per-requirement combined score ---
         req_results = []
         for item in exp_evidence:
             req = item["requirement"]
@@ -451,20 +493,34 @@ class HybridMatcher:
                 "experience": {k: v for k, v in item.items() if k not in ("requirement", "semantic")},
             })
 
-        # Semantic component = mean of per-requirement semantic (0-100).
-        sem_vals = [s for s in sem_scores01 if s is not None]
+        sem_vals = [s for s in sem_scores if s is not None]
         semantic_component = round(sum(sem_vals) / len(sem_vals) * 100.0, 1) if sem_vals else None
 
-        # Overall = weighted sum over available components (renormalised).
         comps: Dict[str, Optional[float]] = {
-            "keyword": keyword,
-            "skill": skill_component,
-            "semantic": semantic_component,
-            "experience": experience_component,
+            "keyword": keyword, "skill": skill_component,
+            "semantic": semantic_component, "experience": experience_component,
         }
         available = [k for k, v in comps.items() if v is not None]
         weights = self.config.weights.normalized(available)
         overall = sum(comps[k] * weights[k] for k in available)
+
+        # --- Measured score breakdown (no LLM judgment here) ---
+        method = {
+            "keyword": "TF-IDF cosine similarity(resume body, JD) * 100.",
+            "skill": "exact matched JD skills / total JD skills * 100.",
+            "semantic": "mean over JD requirements of max cosine vs resume sections * 100.",
+            "experience": "met experience/degree requirements / stated requirements * 100.",
+        }
+        score_breakdown = []
+        for k in available:
+            score_breakdown.append({
+                "component": k,
+                "value": round(comps[k], 1),
+                "weight": round(weights[k], 3),
+                "contribution": round(comps[k] * weights[k], 2),
+                "method": method[k],
+                "source": "measured",
+            })
 
         return {
             "overall_job_match": round(overall, 1),
@@ -476,6 +532,16 @@ class HybridMatcher:
             "experience_match": round(experience_component, 1) if experience_component is not None else None,
             "matched_skills": matched_skills,
             "missing_skills": missing_skills,
+            # --- Explainability additions ---
+            "skill_matches": skill_matches,
+            "semantic_matches": semantic_matches,
+            "missing_skills_detail": missing_detail,
+            "score_breakdown": score_breakdown,
+            "score_provenance": {
+                "overall_job_match": "measured",
+                "components": "measured",
+                "note": "All hybrid components are computed mathematically from text (TF-IDF cosine, set overlap, embedding cosine). None are LLM opinions.",
+            },
             "experience_evidence": exp_evidence,
             "requirements": req_results,
             "semantic_model": model_used,
@@ -483,10 +549,8 @@ class HybridMatcher:
             "is_ats_score": False,
             "score_type": "job_suitability_heuristic",
             "explanation": {
-                "keyword": "TF-IDF cosine similarity(resume, JD) * 100 (baseline).",
-                "skill": "matched JD skills / total JD skills * 100 (exact, alias-aware).",
-                "semantic": "mean over JD requirements of max cosine vs resume sections * 100.",
-                "experience": "met experience/degree requirements / stated requirements * 100.",
+                "keyword": method["keyword"], "skill": method["skill"],
+                "semantic": method["semantic"], "experience": method["experience"],
                 "overall": "weighted sum of available components (weights renormalised).",
             },
             "note": (

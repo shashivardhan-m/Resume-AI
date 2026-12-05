@@ -104,6 +104,7 @@ class AnalysisResponse(BaseModel):
     scoring_method: Optional[str] = None
     usage: Optional[Dict] = None
     prompt_injection_detected: Optional[bool] = None
+    score_provenance: Optional[Dict] = None
 
 
 class AnalysisListItem(BaseModel):

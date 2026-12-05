@@ -90,6 +90,11 @@ export function AppProvider({ children }) {
               hybrid_requirements: hybrid.requirements,
               semantic_available: hybrid.semantic_available,
               semantic_model: hybrid.semantic_model,
+              skill_matches: hybrid.skill_matches,
+              semantic_matches: hybrid.semantic_matches,
+              missing_skills_detail: hybrid.missing_skills_detail,
+              hybrid_score_breakdown: hybrid.score_breakdown,
+              hybrid_score_provenance: hybrid.score_provenance,
             };
           } catch {
             /* hybrid/semantic is optional; keep base analysis */
