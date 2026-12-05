@@ -113,6 +113,7 @@ class AnalysisListItem(BaseModel):
     ats_score: Optional[float] = None
     created_at: str
     summary: Optional[str] = None
+    job_title: Optional[str] = None
 
 
 class BatchAnalysisItem(BaseModel):

@@ -413,8 +413,9 @@ def get_history(db: Session = Depends(get_db)):
             file_name=r.file_name,
             score=r.score,
             ats_score=r.ats_score,
-            created_at=r.created_at.strftime("%b %d, %Y %I:%M %p"),
+created_at=r.created_at.strftime("%b %d, %Y %I:%M %p"),
             summary=r.summary,
+            job_title=(r.job_desc.title if r.job_desc else None),
         )
         for r in records
     ]
