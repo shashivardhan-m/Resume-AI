@@ -41,7 +41,13 @@ from backend.schemas import (
 )
 from backend.extractor import extract_text_from_upload
 from backend.ats_engine import ats_engine
-from backend.gemini_analyzer import analyze_resume_with_gemini, GeminiAnalysisError
+from backend.gemini_analyzer import (
+    analyze_resume_with_gemini,
+    GeminiAnalysisError,
+    GeminiRateLimitError,
+    GeminiTimeoutError,
+    get_usage_stats,
+)
 from backend.hybrid_matcher import hybrid_matcher
 
 # ---------------------------------------------------------------------------
@@ -87,6 +93,18 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(GeminiRateLimitError)
+async def gemini_rate_limit_handler(request: Request, exc: GeminiRateLimitError):
+    logger.error("Gemini rate limit on %s: %s", request.url.path, exc)
+    return JSONResponse(status_code=429, content={"detail": f"AI analysis rate limited: {exc}"})
+
+
+@app.exception_handler(GeminiTimeoutError)
+async def gemini_timeout_handler(request: Request, exc: GeminiTimeoutError):
+    logger.error("Gemini timeout on %s: %s", request.url.path, exc)
+    return JSONResponse(status_code=504, content={"detail": f"AI analysis timed out: {exc}"})
+
+
 @app.exception_handler(GeminiAnalysisError)
 async def gemini_error_handler(request: Request, exc: GeminiAnalysisError):
     logger.error("Gemini analysis error on %s: %s", request.url.path, exc)
@@ -125,6 +143,15 @@ def health_check():
         "demo_mode_allowed": os.getenv("ALLOW_DEMO_MODE", "true").strip().lower() in ("1", "true", "yes", "on"),
         "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
         "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/gemini/usage")
+def gemini_usage():
+    """Return cumulative Gemini API/token usage (no content, no secrets)."""
+    return {
+        "usage": get_usage_stats(),
+        "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
     }
 
 
@@ -273,6 +300,8 @@ async def analyze_resume(
         demo_mode=demo_mode,
         message=gemini_data.get("message"),
         scoring_method=scoring_method,
+        usage=gemini_data.get("usage"),
+        prompt_injection_detected=gemini_data.get("prompt_injection_detected"),
     )
 
 
