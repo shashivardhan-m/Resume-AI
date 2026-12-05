@@ -1,0 +1,4 @@
+rank,name,similarity_score,match_percentage,key_skills_matched
+1,Python Expert,0.85,85.0,"python,machine learning,aws"
+2,Data Scientist,0.65,65.0,"python,machine learning"
+3,Java Developer,0.25,25.0,"java,spring boot"
