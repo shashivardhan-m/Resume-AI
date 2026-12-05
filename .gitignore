@@ -34,3 +34,26 @@ Thumbs.db
 *.swo
 .vscode/
 .idea/
+
+# Secrets & keys (never commit)
+*.pem
+*.key
+*.p12
+.env.production
+.env.local
+.env.*.local
+
+# Testing / coverage / type caches
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Build / model artifacts
+*.onnx
+*.pt
+*.bin
+.cache/
