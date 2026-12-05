@@ -10,6 +10,7 @@ pre-hash so the 72-byte bcrypt limit can never truncate a long password).
 import base64
 import hashlib
 import logging
+import secrets
 import threading
 import time
 from collections import defaultdict, deque
@@ -57,6 +58,14 @@ def verify_password(password: str, hashed: str) -> bool:
 # ---------------------------------------------------------------------------
 # JWT
 # ---------------------------------------------------------------------------
+def _get_jwt_secret() -> str:
+    if not settings.jwt_secret:
+        if settings.is_production:
+            raise RuntimeError("JWT_SECRET must be set in production.")
+        settings.jwt_secret = secrets.token_urlsafe(48)
+    return settings.jwt_secret
+
+
 def create_access_token(user_id: int) -> str:
     now = int(time.time())
     payload = {
@@ -64,12 +73,12 @@ def create_access_token(user_id: int) -> str:
         "iat": now,
         "exp": now + settings.access_token_expire_minutes * 60,
     }
-    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+    return jwt.encode(payload, _get_jwt_secret(), algorithm=settings.jwt_algorithm)
 
 
 def decode_access_token(token: str) -> dict:
     try:
-        return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
+        return jwt.decode(token, _get_jwt_secret(), algorithms=[settings.jwt_algorithm])
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token expired.")
     except jwt.InvalidTokenError:

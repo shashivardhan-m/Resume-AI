@@ -1,7 +1,6 @@
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
 from typing import List, Tuple, Union
-import pandas as pd
 
 class SimilarityCalculator:
     """Calculate similarity between documents using various methods."""

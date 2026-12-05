@@ -17,7 +17,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./resume_ai.db")
+_DEFAULT_DATABASE_URL = (
+    "sqlite:////tmp/resume_ai.db" if os.getenv("VERCEL") else "sqlite:///./resume_ai.db"
+)
+DATABASE_URL = os.getenv("DATABASE_URL", _DEFAULT_DATABASE_URL)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 

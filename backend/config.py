@@ -50,7 +50,10 @@ class Settings:
     bcrypt_rounds: int = _as_int(os.getenv("BCRYPT_ROUNDS"), 12)
 
     # --- Database ---
-    database_url: str = os.getenv("DATABASE_URL", "sqlite:///./resume_ai.db")
+    database_url: str = os.getenv(
+        "DATABASE_URL",
+        "sqlite:////tmp/resume_ai.db" if os.getenv("VERCEL") else "sqlite:///./resume_ai.db",
+    )
 
     # --- CORS ---
     cors_origins: List[str] = field(default_factory=lambda: _split_csv(
@@ -78,6 +81,10 @@ class Settings:
     allow_demo_mode: bool = _as_bool(os.getenv("ALLOW_DEMO_MODE", "true"))
     gemini_daily_call_cap: int = _as_int(os.getenv("GEMINI_DAILY_CALL_CAP"), 500)
     gemini_per_user_hour_cap: int = _as_int(os.getenv("GEMINI_PER_USER_HOUR_CAP"), 20)
+
+    def __post_init__(self) -> None:
+        if not self.jwt_secret and not self.is_production:
+            self.jwt_secret = secrets.token_urlsafe(48)
 
     @property
     def is_production(self) -> bool:
