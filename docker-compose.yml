@@ -2,24 +2,58 @@ services:
   backend:
     build:
       context: .
-      target: backend
-    ports:
-      - "8000:8000"
+      dockerfile: backend.Dockerfile
+    image: resume-ai-backend:latest
+    environment:
+      ENV: ${ENV:-development}
+      DEBUG: ${DEBUG:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DATABASE_URL: sqlite:////app/data/resume_ai.db
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      JWT_SECRET: ${JWT_SECRET:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      ALLOW_DEMO_MODE: ${ALLOW_DEMO_MODE:-true}
+      STORE_RAW_RESUME: ${STORE_RAW_RESUME:-false}
+      RETENTION_DAYS: ${RETENTION_DAYS:-0}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-30}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-10}
     env_file:
       - path: .env
         required: false
-    environment:
-      # Persist SQLite inside the mounted data volume.
-      - DATABASE_URL=sqlite:////app/data/resume_ai.db
     volumes:
-      - ./data:/app/data
+      - db_data:/app/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+    image: resume-ai-frontend:latest
     ports:
-      - "5173:80"
+      - "8080:8080"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
+
+volumes:
+  db_data:
