@@ -42,6 +42,7 @@ from backend.schemas import (
 from backend.extractor import extract_text_from_upload
 from backend.ats_engine import ats_engine
 from backend.gemini_analyzer import analyze_resume_with_gemini, GeminiAnalysisError
+from backend.hybrid_matcher import hybrid_matcher
 
 # ---------------------------------------------------------------------------
 # Logging (metadata only -- never resume text or secrets)
@@ -273,6 +274,43 @@ async def analyze_resume(
         message=gemini_data.get("message"),
         scoring_method=scoring_method,
     )
+
+
+@app.post("/api/hybrid-match")
+async def hybrid_match(
+    file: Optional[UploadFile] = File(None),
+    resume_text: Optional[str] = Form(None),
+    job_description: str = Form(...),
+):
+    """
+    Hybrid job-suitability matching (TF-IDF baseline + skills + semantic +
+    experience evidence). Returns an explainable, per-requirement breakdown.
+
+    This is a job-suitability heuristic, NOT a real ATS score and NOT a measure
+    of resume quality. Personal characteristics are never used.
+    """
+    extracted_text = ""
+    if file is not None:
+        extracted_text, _ = await extract_text_from_upload(file)
+    elif resume_text and resume_text.strip():
+        extracted_text = resume_text.strip()
+    else:
+        raise HTTPException(status_code=400, detail="Provide a resume file or resume_text.")
+
+    if not job_description or not job_description.strip():
+        raise HTTPException(status_code=400, detail="A job description is required.")
+    _validate_lengths(extracted_text, job_description)
+
+    logger.info("hybrid-match start resume_len=%d jd_len=%d", len(extracted_text), len(job_description))
+    try:
+        result = hybrid_matcher.match(extracted_text, job_description)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    logger.info(
+        "hybrid-match done overall=%s semantic_available=%s",
+        result["overall_job_match"], result["semantic_available"],
+    )
+    return result
 
 
 @app.post("/api/analyze-batch", response_model=List[BatchAnalysisItem])

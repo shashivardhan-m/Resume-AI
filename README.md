@@ -113,6 +113,39 @@ Open your browser at `http://localhost:5173`.
 | `GET` | `/api/sample` | Load bundled sample job description and resume |
 | `GET` | `/api/health` | Check API and Gemini configuration status |
 
+### Hybrid matching (upgraded ATS engine)
+
+`POST /api/hybrid-match` runs a configurable, explainable **job-suitability**
+matcher that keeps the classical TF-IDF cosine as the baseline and adds:
+
+1. TF-IDF keyword similarity (baseline).
+2. Technical skill extraction (alias-aware: `C++`, `C#`, `.NET`, `Node.js`, `CI/CD`, ...).
+3. Exact skill matching.
+4. Semantic similarity via Sentence Transformers (section-level, not full-document).
+5. Missing-skill identification.
+6. Experience / qualification matching (only where the JD states a requirement).
+7. Per-requirement, explainable scores.
+
+Configuration (environment variables): `SENTENCE_TRANSFORMER_MODEL`
+(default `all-MiniLM-L6-v2`), `W_KEYWORD`, `W_SKILL`, `W_SEMANTIC`,
+`W_EXPERIENCE`. The embedding model is loaded once and cached; if it cannot be
+downloaded, semantic scoring is disabled and the overall score is recomputed
+from the remaining components.
+
+The score is a **heuristic job-suitability indicator, NOT a real ATS score and
+NOT a measure of resume quality**. Personal characteristics (name, contact,
+location) are excluded from all components.
+
+Evaluate the baseline vs hybrid on the bundled synthetic labeled dataset:
+
+```bash
+PYTHONPATH=. python3 scripts/evaluate_hybrid.py
+```
+
+It reports Precision@K, Recall@K, nDCG@K and MRR for both systems. On the
+bundled dataset the hybrid performs on par with the TF-IDF baseline (no accuracy
+gain is claimed); see the script output and its stated limitations.
+
 ---
 
 ## License
