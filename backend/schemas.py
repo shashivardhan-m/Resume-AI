@@ -55,6 +55,7 @@ class AnalysisResponse(BaseModel):
     created_at: Optional[str] = None
     demo_mode: bool = False
     message: Optional[str] = None
+    scoring_method: Optional[str] = None
 
 
 class AnalysisListItem(BaseModel):
@@ -74,3 +75,4 @@ class BatchAnalysisItem(BaseModel):
     top_skills: List[str]
     matched_skills_count: int
     missing_skills_count: int
+    error: Optional[str] = None

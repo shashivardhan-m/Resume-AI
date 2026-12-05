@@ -1,6 +1,6 @@
 # AI Resume Analyzer (Full-Stack: React + FastAPI + Gemini API + ATS Engine)
 
-A production-ready full-stack AI Resume Analyzer that bridges classical keyword ATS evaluation with modern LLM reasoning powered by Google's Gemini API (`gemini-4-hydrogen`).
+A full-stack AI Resume Analyzer that bridges classical keyword ATS evaluation with modern LLM reasoning powered by Google's Gemini API (the model is configured through `GEMINI_MODEL`, default `gemini-3.8-flash`).
 
 ---
 
@@ -38,7 +38,7 @@ Resume-AI/
    - DOCX extraction via `python-docx` (paragraphs and tables).
    - Plain text / markdown support with file size & MIME checks.
 
-2. **Gemini AI Deep Reasoning (`gemini-4-hydrogen`):**
+2. **Gemini AI Deep Reasoning (model from `GEMINI_MODEL`, default `gemini-3.8-flash`):**
    - **Score out of 100** with section breakdown:
      - *Impact & Quantified Metrics*
      - *Skills Alignment*
@@ -74,15 +74,15 @@ cp .env.example .env
 Add your Gemini API Key in `.env`:
 ```ini
 GEMINI_API_KEY=your_gemini_api_key_here
-GEMINI_MODEL=gemini-4-hydrogen
-DATABASE_URL=sqlite:///./resume_ai.db
+GEMINI_MODEL=gemini-3.8-flash
+DATABASE_URL=sqlite:///./data/resume_ai.db
 ```
-*(Note: If no API key is provided, the app will run in heuristic demo mode for instant testing!)*
+If no API key is configured (or the Gemini SDK is not installed), the app uses a heuristic demo mode. Demo scores are illustrative, not validated hiring assessments.
 
 ### 3. Backend Setup
 ```bash
 pip install -r requirements.txt
-python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab'); nltk.download('stopwords'); nltk.download('wordnet')"
+# No NLTK corpus downloads are required by the current ATS preprocessor.
 ```
 Start the FastAPI server:
 ```bash
@@ -117,3 +117,11 @@ Open your browser at `http://localhost:5173`.
 
 ## License
 MIT.
+
+
+## Important limitations
+
+- ATS similarity is a TF-IDF cosine-similarity heuristic, not a score from a real applicant tracking system.
+- Gemini output and heuristic demo output are suggestions, not objective hiring decisions. Verify all suggested resume claims and metrics; never add unverified achievements.
+- The application currently has no user authentication or per-user authorization. Do not expose it publicly or upload real candidate data until access control, retention, and privacy safeguards are implemented.
+- Configure `CORS_ORIGINS` to the exact frontend origin(s) before deployment.

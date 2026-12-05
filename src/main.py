@@ -143,7 +143,7 @@ class ResumeScreeningSystem:
         self.resume_vectors = self.tfidf_matrix[1:]
         
         print("✓ Vectorization completed")
-        print(f"  Vocabulary size: {len(self.vectorizer.get_feature_names())}")
+        print(f"  Vocabulary size: {len(self.vectorizer.get_feature_names_out())}")
     
     def calculate_similarities(self):
         """Calculate similarity scores between job description and resumes."""
@@ -168,9 +168,9 @@ class ResumeScreeningSystem:
         
         self.ranker = ResumeRanker(threshold=threshold)
         self.ranked_results = self.ranker.rank_candidates(
-            self.similarity_scores, 
+            self.similarity_scores,
             self.resume_names,
-            self.vectorizer.get_feature_names(),
+            self.vectorizer.get_feature_names_out(),
             self.job_desc_vector,
             candidate_vectors=self.resume_vectors
         )

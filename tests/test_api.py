@@ -1,8 +1,8 @@
 from fastapi.testclient import TestClient
 from unittest.mock import patch
 from backend.main import app
-from backend.database import Base, engine
-Base.metadata.create_all(bind=engine)
+from backend.database import init_db
+init_db()
 
 client = TestClient(app)
 

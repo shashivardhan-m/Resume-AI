@@ -5,9 +5,12 @@ Enforces size and MIME type checks.
 """
 
 import io
+import logging
 from typing import Tuple
 from fastapi import UploadFile, HTTPException
 import pdfplumber
+
+logger = logging.getLogger("resume_ai.extractor")
 try:
     import pypdf as pdf_module
 except ImportError:
@@ -93,9 +96,10 @@ async def extract_text_from_upload(file: UploadFile) -> Tuple[str, str]:
     Returns (extracted_text, filename).
     """
     ext = validate_file(file)
-    content = await file.read()
-    
+    content = await file.read(MAX_FILE_SIZE_BYTES + 1)
+
     if len(content) > MAX_FILE_SIZE_BYTES:
+        logger.warning("upload rejected too_large filename=%s", file.filename)
         raise HTTPException(
             status_code=400,
             detail=f"File exceeds maximum allowed size of {MAX_FILE_SIZE_BYTES // (1024 * 1024)}MB."

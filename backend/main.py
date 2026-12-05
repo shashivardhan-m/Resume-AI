@@ -3,86 +3,141 @@ FastAPI Main Application for AI Resume Analyzer.
 Connects:
 - Document extraction (PDF / DOCX / TXT)
 - ATS Keyword Engine (TF-IDF & Cosine Similarity from src/)
-- Gemini AI Deep Analysis (Structured JSON scoring, skill gaps, weak bullet STAR rewrites)
-- SQLite / PostgreSQL persistence via SQLAlchemy
+- Gemini AI Deep Analysis (structured JSON scoring, skill gaps, bullet rewrites)
+- SQLAlchemy persistence (SQLite / PostgreSQL)
+
+Structured logging records metadata only (file name, lengths, scores); resume
+contents and secrets are never logged.
 """
 
 import os
 import sys
-from datetime import datetime
+import json
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException
+
+from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from dotenv import load_dotenv
 
-# Load environment variables
 load_dotenv()
 
-# Add project root to sys.path
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from backend.database import init_db, get_db, Analysis, Finding, JobDescription
+from backend.database import init_db, get_db, Analysis, Finding, JobDescription, dumps, loads
 from backend.schemas import (
     AnalysisResponse,
     AnalysisListItem,
     BatchAnalysisItem,
     SectionScores,
     SkillGapAnalysis,
-    BulletRewrite
+    BulletRewrite,
 )
 from backend.extractor import extract_text_from_upload
 from backend.ats_engine import ats_engine
-from backend.gemini_analyzer import analyze_resume_with_gemini
+from backend.gemini_analyzer import analyze_resume_with_gemini, GeminiAnalysisError
+
+# ---------------------------------------------------------------------------
+# Logging (metadata only -- never resume text or secrets)
+# ---------------------------------------------------------------------------
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("resume_ai")
+
+# Input limits (characters).
+MAX_RESUME_TEXT_CHARS = int(os.getenv("MAX_RESUME_TEXT_CHARS", "200000"))
+MAX_JD_CHARS = int(os.getenv("MAX_JD_CHARS", "50000"))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    logger.info("Startup complete; database initialised.")
+    yield
+    logger.info("Shutdown complete.")
+
 
 app = FastAPI(
     title="AI Resume Analyzer API",
-    description="Full-stack AI Resume Analyzer powered by Gemini API, FastAPI, and Classical ATS TF-IDF matching",
-    version="2.0.0"
+    description="Hybrid resume analyzer: FastAPI + TF-IDF ATS + optional Gemini structured analysis.",
+    version="2.1.0",
+    lifespan=lifespan,
 )
 
-# Enable CORS for React frontend (Vite port 5173, Next.js port 3000, etc.)
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-@app.on_event("startup")
-def on_startup():
-    init_db()
+@app.exception_handler(GeminiAnalysisError)
+async def gemini_error_handler(request: Request, exc: GeminiAnalysisError):
+    logger.error("Gemini analysis error on %s: %s", request.url.path, exc)
+    return JSONResponse(
+        status_code=502,
+        content={"detail": f"AI analysis failed: {exc}. Check GEMINI_API_KEY/model and try again."},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s: %s", request.url.path, type(exc).__name__)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error."})
+
+
+def _validate_lengths(resume_text: str, job_description: Optional[str]) -> None:
+    if resume_text and len(resume_text) > MAX_RESUME_TEXT_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Resume text exceeds {MAX_RESUME_TEXT_CHARS} characters.",
+        )
+    if job_description and len(job_description) > MAX_JD_CHARS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Job description exceeds {MAX_JD_CHARS} characters.",
+        )
 
 
 @app.get("/api/health")
 def health_check():
     gemini_key = os.getenv("GEMINI_API_KEY")
-    has_key = bool(gemini_key and gemini_key.strip() and gemini_key != "YOUR_GEMINI_API_KEY")
+    has_key = bool(gemini_key and gemini_key.strip() and gemini_key.strip() not in ("YOUR_GEMINI_API_KEY",))
     return {
         "status": "healthy",
         "gemini_api_configured": has_key,
-        "model": os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
-        "timestamp": datetime.utcnow().isoformat()
+        "demo_mode_allowed": os.getenv("ALLOW_DEMO_MODE", "true").strip().lower() in ("1", "true", "yes", "on"),
+        "model": os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
 @app.get("/api/sample")
 def get_sample_data():
-    """Returns bundled sample job description and resume for instant testing."""
+    """Return bundled sample job description and resume for instant testing."""
     sample_jd_path = os.path.join(BASE_DIR, "data", "job_description.txt")
     sample_resume_path = os.path.join(BASE_DIR, "data", "resumes", "resume1.txt")
 
     jd_text = ""
     resume_text = ""
-
     if os.path.exists(sample_jd_path):
         with open(sample_jd_path, "r", encoding="utf-8") as f:
             jd_text = f.read()
-
     if os.path.exists(sample_resume_path):
         with open(sample_resume_path, "r", encoding="utf-8") as f:
             resume_text = f.read()
@@ -91,7 +146,7 @@ def get_sample_data():
         "job_title": "Senior Software Engineer",
         "job_description": jd_text,
         "resume_name": "resume1.txt",
-        "resume_text": resume_text
+        "resume_text": resume_text,
     }
 
 
@@ -101,84 +156,89 @@ async def analyze_resume(
     resume_text: Optional[str] = Form(None),
     job_description: Optional[str] = Form(None),
     job_title: Optional[str] = Form(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     """
-    Main endpoint: Uploads and analyzes a resume against an optional job description.
-    Returns:
-    - Overall score (0-100) & section breakdown
-    - ATS keyword match percentage & top matched terms
-    - Skill gaps (matched vs missing)
-    - Before/after rewrites for the 3 weakest bullet points
-    - Recruiter summary & strengths
+    Analyze a resume against an optional job description.
+    Returns overall + section scores, ATS keyword match, skill gaps, bullet
+    rewrites, recruiter summary, and an explicit ``demo_mode`` flag.
     """
     extracted_text = ""
     filename = "pasted_resume.txt"
 
-    if file:
+    if file is not None:
         extracted_text, filename = await extract_text_from_upload(file)
     elif resume_text and resume_text.strip():
         extracted_text = resume_text.strip()
         filename = "pasted_resume.txt"
     else:
-        raise HTTPException(status_code=400, detail="Please upload a resume file (PDF/DOCX) or paste resume text.")
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload a resume (PDF/DOCX/TXT) or paste resume text.",
+        )
 
-    # 1. Compute Classical ATS TF-IDF match (if job description provided)
+    _validate_lengths(extracted_text, job_description)
+
+    has_jd = bool(job_description and job_description.strip())
+    logger.info(
+        "analyze start file=%s resume_len=%d has_jd=%s",
+        filename, len(extracted_text), has_jd,
+    )
+
+    # 1. Classical TF-IDF ATS match (only when a JD is provided).
     ats_result = {"ats_percentage": None, "matched_terms": []}
-    if job_description and job_description.strip():
+    if has_jd:
         ats_result = ats_engine.compute_ats_match(extracted_text, job_description)
+    ats_pct = ats_result.get("ats_percentage")
 
-    # 2. Deep Gemini Reasoning & Analysis
+    # 2. Gemini (or explicitly-labelled demo) analysis.
     gemini_data = await analyze_resume_with_gemini(
         resume_text=extracted_text,
         job_description=job_description,
-        job_title=job_title
+        job_title=job_title,
     )
 
-    # Blend ATS score into final output if available
-    ats_pct = ats_result.get("ats_percentage")
+    demo_mode = bool(gemini_data.get("demo_mode", False))
+    scoring_method = gemini_data.get("scoring_method") or (
+        "demo_heuristic_average" if demo_mode else "gemini_structured"
+    )
 
-    # 3. Store in Database
-    # Save job description if provided
+    # 3. Persist the *actual* result.
     jd_record = None
-    if job_description and job_description.strip():
-        jd_record = JobDescription(
-            title=job_title or "Job Description",
-            text=job_description.strip()
-        )
+    if has_jd:
+        jd_record = JobDescription(title=job_title or "Job Description", text=job_description.strip())
         db.add(jd_record)
         db.flush()
 
+    skill_gaps = gemini_data.get("skill_gaps", {})
     analysis_record = Analysis(
         file_name=filename,
         job_description_id=jd_record.id if jd_record else None,
         score=gemini_data["overall_score"],
         ats_score=ats_pct,
         summary=gemini_data["summary"],
-        raw_resume_text=extracted_text[:8000]
+        section_scores=dumps(gemini_data.get("section_scores")),
+        key_strengths=dumps(gemini_data.get("key_strengths", [])),
+        recommended_skills=dumps(skill_gaps.get("recommended_skills", [])),
+        demo_mode=demo_mode,
+        message=gemini_data.get("message"),
+        scoring_method=scoring_method,
+        raw_resume_text=extracted_text[:8000],
     )
     db.add(analysis_record)
     db.flush()
 
-    # Save findings (bullet rewrites, skills, strengths)
     for rw in gemini_data.get("bullet_rewrites", []):
         db.add(Finding(
             analysis_id=analysis_record.id,
             type="weak_bullet",
             section=rw.get("section", "Experience"),
             text=rw.get("original", ""),
-            suggestion=f"{rw.get('rewrite', '')} || REASON: {rw.get('reason', '')}"
+            suggestion=f"{rw.get('rewrite', '')} || REASON: {rw.get('reason', '')}",
         ))
 
-    skill_gaps = gemini_data.get("skill_gaps", {})
     for sk in skill_gaps.get("matched_skills", []):
-        db.add(Finding(
-            analysis_id=analysis_record.id,
-            type="skill_matched",
-            section="Skills",
-            text=sk,
-            suggestion=None
-        ))
+        db.add(Finding(analysis_id=analysis_record.id, type="skill_matched", section="Skills", text=sk))
 
     for sk in skill_gaps.get("missing_skills", []):
         db.add(Finding(
@@ -186,11 +246,16 @@ async def analyze_resume(
             type="skill_missing",
             section="Skills",
             text=sk,
-            suggestion=f"Recommend adding demonstrable projects or certifications in {sk}"
+            suggestion=f"Consider gaining demonstrable experience with {sk}",
         ))
 
     db.commit()
     db.refresh(analysis_record)
+
+    logger.info(
+        "analyze done id=%s score=%s ats=%s demo=%s",
+        analysis_record.id, analysis_record.score, ats_pct, demo_mode,
+    )
 
     return AnalysisResponse(
         id=analysis_record.id,
@@ -204,8 +269,9 @@ async def analyze_resume(
         bullet_rewrites=[BulletRewrite(**rw) for rw in gemini_data.get("bullet_rewrites", [])],
         raw_resume_text=extracted_text,
         created_at=analysis_record.created_at.strftime("%b %d, %Y %I:%M %p"),
-        demo_mode=gemini_data.get("demo_mode", False),
-        message=gemini_data.get("message")
+        demo_mode=demo_mode,
+        message=gemini_data.get("message"),
+        scoring_method=scoring_method,
     )
 
 
@@ -213,22 +279,23 @@ async def analyze_resume(
 async def analyze_batch(
     files: List[UploadFile] = File(...),
     job_description: str = Form(...),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """
-    Recruiter Batch Mode: Upload multiple resumes against one job description.
-    Scores and ranks candidates.
-    """
+    """Recruiter batch mode: score and rank multiple resumes against one JD."""
     if not files:
         raise HTTPException(status_code=400, detail="No files provided for batch analysis.")
+    if not job_description or not job_description.strip():
+        raise HTTPException(status_code=400, detail="A job description is required for batch analysis.")
+    if len(job_description) > MAX_JD_CHARS:
+        raise HTTPException(status_code=413, detail=f"Job description exceeds {MAX_JD_CHARS} characters.")
 
-    results = []
+    results: List[BatchAnalysisItem] = []
     for file in files:
         try:
             text, filename = await extract_text_from_upload(file)
+            _validate_lengths(text, None)
             ats_res = ats_engine.compute_ats_match(text, job_description)
             gemini_res = await analyze_resume_with_gemini(text, job_description)
-
             gaps = gemini_res.get("skill_gaps", {})
             results.append(BatchAnalysisItem(
                 file_name=filename,
@@ -237,27 +304,41 @@ async def analyze_batch(
                 summary=gemini_res.get("summary", ""),
                 top_skills=gaps.get("matched_skills", [])[:5],
                 matched_skills_count=len(gaps.get("matched_skills", [])),
-                missing_skills_count=len(gaps.get("missing_skills", []))
+                missing_skills_count=len(gaps.get("missing_skills", [])),
+                error=None,
             ))
-        except Exception as e:
+        except GeminiAnalysisError as e:
+            logger.error("batch item failed (gemini) file=%s: %s", file.filename, e)
             results.append(BatchAnalysisItem(
                 file_name=file.filename or "unknown",
                 overall_score=0,
-                ats_score=0.0,
-                summary=f"Processing error: {str(e)}",
+                ats_score=None,
+                summary="AI analysis failed.",
                 top_skills=[],
                 matched_skills_count=0,
-                missing_skills_count=0
+                missing_skills_count=0,
+                error=str(e),
+            ))
+        except Exception as e:
+            logger.error("batch item failed file=%s: %s", file.filename, type(e).__name__)
+            results.append(BatchAnalysisItem(
+                file_name=file.filename or "unknown",
+                overall_score=0,
+                ats_score=None,
+                summary="Processing error.",
+                top_skills=[],
+                matched_skills_count=0,
+                missing_skills_count=0,
+                error=type(e).__name__,
             ))
 
-    # Sort descending by score
     results.sort(key=lambda x: x.overall_score, reverse=True)
     return results
 
 
 @app.get("/api/history", response_model=List[AnalysisListItem])
 def get_history(db: Session = Depends(get_db)):
-    """Fetches list of previously analyzed resumes."""
+    """List previously analyzed resumes (most recent first)."""
     records = db.query(Analysis).order_by(Analysis.created_at.desc()).limit(50).all()
     return [
         AnalysisListItem(
@@ -266,7 +347,7 @@ def get_history(db: Session = Depends(get_db)):
             score=r.score,
             ats_score=r.ats_score,
             created_at=r.created_at.strftime("%b %d, %Y %I:%M %p"),
-            summary=r.summary
+            summary=r.summary,
         )
         for r in records
     ]
@@ -274,71 +355,71 @@ def get_history(db: Session = Depends(get_db)):
 
 @app.get("/api/history/{analysis_id}", response_model=AnalysisResponse)
 def get_analysis_detail(analysis_id: int, db: Session = Depends(get_db)):
-    """Retrieves full analysis and findings by ID."""
+    """Retrieve the full, originally-stored analysis and findings by ID."""
     record = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Analysis record not found.")
 
     findings = db.query(Finding).filter(Finding.analysis_id == analysis_id).all()
 
-    rewrites = []
-    matched_skills = []
-    missing_skills = []
+    rewrites: List[BulletRewrite] = []
+    matched_skills: List[str] = []
+    missing_skills: List[str] = []
 
     for f in findings:
         if f.type == "weak_bullet":
             parts = f.suggestion.split(" || REASON: ") if f.suggestion else ["", ""]
-            rw = parts[0]
-            reason = parts[1] if len(parts) > 1 else ""
             rewrites.append(BulletRewrite(
                 original=f.text,
-                rewrite=rw,
-                reason=reason,
-                section=f.section or "Experience"
+                rewrite=parts[0],
+                reason=parts[1] if len(parts) > 1 else "",
+                section=f.section or "Experience",
             ))
         elif f.type == "skill_matched":
             matched_skills.append(f.text)
         elif f.type == "skill_missing":
             missing_skills.append(f.text)
 
-    # Heuristic section scores reconstruct if not explicitly stored
-    base_s = record.score
+    section_scores = loads(record.section_scores) or {
+        "impact_and_metrics": record.score,
+        "skills_alignment": record.score,
+        "structure_and_formatting": record.score,
+        "role_relevance": record.score,
+    }
+    key_strengths = loads(record.key_strengths) or []
+    recommended = loads(record.recommended_skills) or []
+
     return AnalysisResponse(
         id=record.id,
         file_name=record.file_name,
         overall_score=record.score,
         ats_score=record.ats_score,
         summary=record.summary or "Resume analysis record.",
-        key_strengths=[
-            f"Verified matched competencies in {', '.join(matched_skills[:3]) if matched_skills else 'core domain'}",
-            "Strong career progression documented in findings"
-        ],
-        section_scores=SectionScores(
-            impact_and_metrics=min(100, max(40, base_s - 5)),
-            skills_alignment=min(100, max(40, base_s + 5)),
-            structure_and_formatting=min(100, max(50, base_s)),
-            role_relevance=base_s
-        ),
+        key_strengths=key_strengths,
+        section_scores=SectionScores(**section_scores),
         skill_gaps=SkillGapAnalysis(
             matched_skills=matched_skills,
             missing_skills=missing_skills,
-            recommended_skills=[]
+            recommended_skills=recommended,
         ),
         bullet_rewrites=rewrites,
         raw_resume_text=record.raw_resume_text,
         created_at=record.created_at.strftime("%b %d, %Y %I:%M %p"),
-        demo_mode=False
+        demo_mode=bool(record.demo_mode),
+        message=record.message,
+        scoring_method=record.scoring_method,
     )
 
 
 @app.delete("/api/history/{analysis_id}")
 def delete_analysis(analysis_id: int, db: Session = Depends(get_db)):
-    """Deletes an analysis record and its findings."""
+    """Delete an analysis record and its findings."""
     record = db.query(Analysis).filter(Analysis.id == analysis_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Analysis record not found.")
     db.delete(record)
     db.commit()
+    logger.info("deleted analysis id=%s", analysis_id)
     return {"status": "success", "message": f"Deleted analysis #{analysis_id}"}
 
 

@@ -61,7 +61,7 @@ class TestVectorization(unittest.TestCase):
         self.assertEqual(matrix.shape[0], 3)  # 3 documents
         # The number of features might be less than max_features if the vocabulary is small
         self.assertLessEqual(matrix.shape[1], 100)  # max_features
-        self.assertEqual(matrix.shape[1], len(self.vectorizer.get_feature_names()))
+        self.assertEqual(matrix.shape[1], len(self.vectorizer.get_feature_names_out()))
         self.assertTrue(self.vectorizer.is_fitted)
     
     def test_transform(self):
@@ -72,7 +72,7 @@ class TestVectorization(unittest.TestCase):
     
     def test_get_feature_names(self):
         self.vectorizer.fit(self.documents)
-        features = self.vectorizer.get_feature_names()
+        features = self.vectorizer.get_feature_names_out()
         self.assertIsInstance(features, list)
         self.assertTrue(len(features) > 0)
 

@@ -1,159 +1,75 @@
+"""Lightweight, offline-safe resume text preprocessing.
+
+The tokenizer is intentionally conservative about technical tokens so that
+skills such as ``C++``, ``C#``, ``.NET``, ``Node.js`` and ``CI/CD`` survive
+preprocessing and can be matched by the TF-IDF engine.
+"""
 import re
-import string
-import nltk
-from nltk.corpus import stopwords
-from nltk.stem import WordNetLemmatizer
-from nltk.tokenize import word_tokenize
+from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
 
-# Download required NLTK data
-try:
-    nltk.data.find('tokenizers/punkt')
-except LookupError:
-    nltk.download('punkt')
+# Characters that are meaningful inside technical terms. We keep letters,
+# digits and the punctuation that appears in real skill names:
+#   c++  c#  .net  node.js  ci/cd  full-stack  tcp/ip
+_ALLOWED_CHARS_RE = re.compile(r"[^a-z0-9+#./\-@\s]")
+# A token may start with a dot (".net") and otherwise must start with a
+# letter/digit, followed by any allowed technical characters.
+_TOKEN_RE = re.compile(r"\.?[a-z0-9][a-z0-9+#./\-@]*")
 
-try:
-    nltk.data.find('corpora/stopwords')
-except LookupError:
-    nltk.download('stopwords')
 
-try:
-    nltk.data.find('corpora/wordnet')
-except LookupError:
-    nltk.download('wordnet')
+def technical_tokenizer(text: str):
+    """Tokenize already-cleaned text while preserving technical terms.
+
+    This is used both by :class:`TextPreprocessor` and by the TF-IDF
+    vectorizer so that both sides of the ATS comparison use identical rules.
+    """
+    if not isinstance(text, str):
+        return []
+    return _TOKEN_RE.findall(text.lower())
+
 
 class TextPreprocessor:
-    """Text preprocessing class for cleaning and normalizing text data."""
-    
+    """Normalize resume and job-description text without downloading corpora."""
+
     def __init__(self):
-        self.stop_words = set(stopwords.words('english'))
-        self.lemmatizer = WordNetLemmatizer()
-        # Add custom stopwords relevant to resumes
+        self.stop_words = set(ENGLISH_STOP_WORDS)
         self.custom_stopwords = {
-            'resume', 'cv', 'curriculum', 'vitae', 'job', 'position', 
-            'application', 'candidate', 'applicant', 'work', 'experience'
+            "resume", "cv", "curriculum", "vitae", "job", "position",
+            "application", "candidate", "applicant",
         }
         self.stop_words.update(self.custom_stopwords)
-    
+
     def clean_text(self, text):
-        """
-        Clean text by removing special characters, extra whitespace, and normalizing case.
-        
-        Args:
-            text (str): Input text to clean
-            
-        Returns:
-            str: Cleaned text
-        """
         if not isinstance(text, str):
             return ""
-        
-        # Convert to lowercase
         text = text.lower()
-        
-        # Remove email addresses
-        text = re.sub(r'\S+@\S+', '', text)
-        
-        # Remove phone numbers
-        text = re.sub(r'\b\d{3}[-.]?\d{3}[-.]?\d{4}\b', '', text)
-        
-        # Remove URLs
-        text = re.sub(r'http\S+|www\S+', '', text)
-        
-        # Remove special characters and digits
-        text = re.sub(r'[^a-zA-Z\s]', ' ', text)
-        
-        # Remove extra whitespace
-        text = re.sub(r'\s+', ' ', text).strip()
-        
-        return text
-    
+        text = re.sub(r"\S+@\S+", " ", text)
+        text = re.sub(r"\b(?:\+?\d[\d .()/-]{7,}\d)\b", " ", text)
+        text = re.sub(r"https?://\S+|www\.\S+", " ", text)
+        # Preserve technology tokens such as c++, c#, .net, node.js and ci/cd.
+        text = _ALLOWED_CHARS_RE.sub(" ", text)
+        return re.sub(r"\s+", " ", text).strip()
+
     def tokenize(self, text):
-        """
-        Tokenize text into words.
-        
-        Args:
-            text (str): Input text
-            
-        Returns:
-            list: List of tokens
-        """
-        return word_tokenize(text)
-    
+        return technical_tokenizer(self.clean_text(text))
+
     def remove_stopwords(self, tokens):
-        """
-        Remove stopwords from tokenized text.
-        
-        Args:
-            tokens (list): List of tokens
-            
-        Returns:
-            list: Tokens without stopwords
-        """
-        return [token for token in tokens if token not in self.stop_words and len(token) > 2]
-    
+        return [t for t in tokens if t not in self.stop_words and len(t) > 1]
+
     def lemmatize(self, tokens):
-        """
-        Lemmatize tokens to their base form.
-        
-        Args:
-            tokens (list): List of tokens
-            
-        Returns:
-            list: Lemmatized tokens
-        """
-        return [self.lemmatizer.lemmatize(token) for token in tokens]
-    
+        # Keep original terms: crude suffix stripping can corrupt technical skills.
+        return list(tokens)
+
     def preprocess(self, text):
-        """
-        Complete preprocessing pipeline.
-        
-        Args:
-            text (str): Raw input text
-            
-        Returns:
-            str: Preprocessed text ready for vectorization
-        """
-        # Clean text
-        cleaned_text = self.clean_text(text)
-        
-        # Tokenize
-        tokens = self.tokenize(cleaned_text)
-        
-        # Remove stopwords
-        filtered_tokens = self.remove_stopwords(tokens)
-        
-        # Lemmatize
-        lemmatized_tokens = self.lemmatize(filtered_tokens)
-        
-        # Join back to string
-        return ' '.join(lemmatized_tokens)
-    
+        tokens = self.remove_stopwords(self.tokenize(text))
+        return " ".join(self.lemmatize(tokens))
+
     def preprocess_batch(self, texts):
-        """
-        Preprocess multiple texts efficiently.
-        
-        Args:
-            texts (list): List of text strings
-            
-        Returns:
-            list: List of preprocessed texts
-        """
         return [self.preprocess(text) for text in texts]
 
-# Utility functions
+
 def get_preprocessor():
-    """Factory function to get a preprocessor instance."""
     return TextPreprocessor()
 
+
 def preprocess_text(text):
-    """
-    Convenience function for quick preprocessing.
-    
-    Args:
-        text (str): Input text
-        
-    Returns:
-        str: Preprocessed text
-    """
-    preprocessor = get_preprocessor()
-    return preprocessor.preprocess(text)
+    return get_preprocessor().preprocess(text)
