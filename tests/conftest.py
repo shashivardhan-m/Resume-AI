@@ -15,13 +15,21 @@ def _reset_db():
 
 
 @pytest.fixture(autouse=True)
-def _hermetic_settings():
+def _hermetic_settings(monkeypatch):
     """Disable rate limiting and Gemini charging by default; tests opt in."""
     from backend.config import settings
     from backend.database import init_db
     from backend.security import rate_limiter, cost_limiter
+    from backend import hybrid_matcher as hm
 
     init_db()
+    # Stub the (expensive) hybrid matcher used inside /api/analyze.
+    monkeypatch.setattr(hm.hybrid_matcher, "match", lambda resume, jd: {
+        "keyword_match": 12.0, "semantic_match": 34.0, "overall_job_match": 40.0,
+        "semantic_available": True, "requirements": [], "skill_matches": [],
+        "semantic_matches": [], "missing_skills_detail": [], "score_breakdown": [],
+        "score_provenance": {},
+    })
     prev = (settings.rate_limit_enabled, settings.gemini_api_key,
             settings.auth_required, settings.store_raw_resume, settings.bcrypt_rounds)
     settings.rate_limit_enabled = False

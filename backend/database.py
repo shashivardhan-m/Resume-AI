@@ -62,6 +62,8 @@ class Analysis(Base):
     job_description_id = Column(Integer, ForeignKey("job_descriptions.id"), nullable=True)
     score = Column(Integer, nullable=False)  # Overall score out of 100
     ats_score = Column(Float, nullable=True)  # TF-IDF cosine match %
+    keyword_match = Column(Float, nullable=True)  # persisted keyword similarity %
+    semantic_match = Column(Float, nullable=True)  # persisted semantic similarity %
     summary = Column(Text, nullable=True)
     # Full structured result persisted so history is faithful (not reconstructed).
     section_scores = Column(Text, nullable=True)      # JSON
@@ -98,6 +100,8 @@ _NEW_COLUMNS = {
     "demo_mode": "BOOLEAN DEFAULT 0",
     "message": "TEXT",
     "scoring_method": "VARCHAR",
+    "keyword_match": "FLOAT",
+    "semantic_match": "FLOAT",
 }
 
 

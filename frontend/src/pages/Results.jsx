@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  ArrowRight, Brain, CheckCircle2, FileText, Gauge, Lightbulb, Sparkles, Target, XCircle,
+  ArrowRight, Brain, CheckCircle2, Download, FileText, Gauge, Lightbulb, Sparkles, Target, XCircle,
 } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import {
@@ -12,9 +12,10 @@ import ScoreBreakdown from '../components/explain/ScoreBreakdown';
 import SkillMatchMatrix from '../components/explain/SkillMatchMatrix';
 import MissingSkillsPanel from '../components/explain/MissingSkillsPanel';
 import RecommendationCard from '../components/explain/RecommendationCard';
+import { downloadReport } from '../lib/api';
 
 export default function Results() {
-  const { result, navigate, settings } = useApp();
+  const { result, navigate, settings, pushToast } = useApp();
 
   if (!result) {
     return (
@@ -49,6 +50,28 @@ export default function Results() {
   const semanticMatches = result.semantic_matches || [];
   const missingDetail = result.missing_skills_detail || [];
   const rewrites = result.bullet_rewrites || [];
+  const [pdfBusy, setPdfBusy] = React.useState(false);
+
+  const onDownloadPdf = async () => {
+    if (!result.id) return;
+    setPdfBusy(true);
+    try {
+      const blob = await downloadReport(result.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `resume-report-${result.id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      pushToast('Report downloaded.', 'success');
+    } catch (e) {
+      pushToast(e.message || 'Could not generate report.', 'error');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -74,6 +97,9 @@ export default function Results() {
           </div>
         </div>
         <Button variant="secondary" icon={ArrowRight} onClick={() => navigate('improvement')}>Improve resume</Button>
+        {result.id && (
+          <Button variant="dark" icon={Download} loading={pdfBusy} onClick={onDownloadPdf}>Download PDF</Button>
+        )}
       </div>
 
       {/* Score overview */}

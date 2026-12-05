@@ -115,3 +115,22 @@ export async function deleteAnalysis(id) {
 export async function clearHistory() {
   return request('/api/history', { method: 'DELETE' });
 }
+
+export async function downloadReport(id) {
+  const res = await fetch(`${BASE}/api/history/${id}/report.pdf`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data && data.detail) msg = data.detail;
+    } catch {
+      /* not JSON */
+    }
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  return res.blob();
+}

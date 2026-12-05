@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 
-from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Request
+from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -54,6 +54,7 @@ from backend.gemini_analyzer import (
     get_usage_stats,
 )
 from backend.hybrid_matcher import hybrid_matcher
+from backend.report import build_report_data, render_report
 from backend.security import (
     hash_password,
     verify_password,
@@ -311,6 +312,17 @@ async def analyze_resume(
         "demo_heuristic_average" if demo_mode else "gemini_structured"
     )
 
+    # Persist keyword/semantic signals for the downloadable report (best-effort).
+    keyword_match = ats_pct
+    semantic_match = None
+    if has_jd:
+        try:
+            _hybrid = hybrid_matcher.match(extracted_text, job_description)
+            keyword_match = _hybrid.get("keyword_match", ats_pct)
+            semantic_match = _hybrid.get("semantic_match")
+        except Exception as e:  # noqa: BLE001
+            logger.warning("hybrid signals unavailable for report: %s", type(e).__name__)
+
     jd_record = None
     if has_jd:
         jd_record = JobDescription(user_id=str(user.id), title=job_title or "Job Description",
@@ -323,8 +335,10 @@ async def analyze_resume(
         user_id=str(user.id),
         file_name=filename,
         job_description_id=jd_record.id if jd_record else None,
-        score=gemini_data["overall_score"],
+score=gemini_data["overall_score"],
         ats_score=ats_pct,
+        keyword_match=keyword_match,
+        semantic_match=semantic_match,
         summary=gemini_data["summary"],
         section_scores=dumps(gemini_data.get("section_scores")),
         key_strengths=dumps(gemini_data.get("key_strengths", [])),
@@ -584,6 +598,27 @@ def get_analysis_detail(analysis_id: int, db: Session = Depends(get_db), user: U
         demo_mode=bool(record.demo_mode),
         message=record.message,
         scoring_method=record.scoring_method,
+    )
+
+
+@app.get("/api/history/{analysis_id}/report.pdf")
+def download_report(analysis_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Render a professional PDF report from the stored analysis (user-scoped)."""
+    record = (
+        db.query(Analysis)
+        .filter(Analysis.id == analysis_id, Analysis.user_id == str(user.id))
+        .first()
+    )
+    if not record:
+        raise HTTPException(status_code=404, detail="Analysis record not found.")
+    findings = db.query(Finding).filter(Finding.analysis_id == analysis_id).all()
+    data = build_report_data(record, findings)
+    pdf = render_report(data)
+    logger.info("report generated user=%s id=%s bytes=%d", user.id, analysis_id, len(pdf))
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="resume-report-{analysis_id}.pdf"'},
     )
 
 
