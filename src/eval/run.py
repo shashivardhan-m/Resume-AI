@@ -55,8 +55,7 @@ def _evaluate_on_candidates(model, jds, candidates, ds):
         scored = _rank(model, jd["text"], candidates)
         grades = [ds.grade(jd["id"], rid) for _, rid in scored]
         ranked_grades.append(grades)
-        for k in KS:
-            per_jd[f"nDCG@{k}"] = ndcg_at_k(grades, k)
+        per_jd[jd["id"]] = ndcg_at_k(grades, 5)
         per_jd_detailed[jd["id"]] = {
             "MRR": reciprocal_rank(grades),
             "P@3": precision_at_k(grades, 3),
@@ -109,17 +108,24 @@ def run() -> Dict:
     test_per_jd_ndcg: Dict[str, Dict[str, float]] = {}
     test_per_jd_detailed: Dict[str, Dict[str, Dict[str, float]]] = {}
     test_sim_rows: List[dict] = []
+    sensitivity = {}
     for name, model in rankers.items():
         ranked_grades, per_jd, per_jd_detailed, sim_rows = _evaluate_on_candidates(model, ds.jobs, test_candidates, ds)
         test_results[name] = evaluate_ranking(ranked_grades, ks=KS)
         test_per_jd_ndcg[name] = per_jd
         test_per_jd_detailed[name] = per_jd_detailed
-        for jd in ds.jobs:
-            scored = _rank(model, jd["text"], test_candidates)
-            for score, rid in scored:
-                test_sim_rows.append(
-                    {"model": name, "jd_id": jd["id"], "resume_id": rid, "score": score, "split": "test"}
-                )
+        test_sim_rows.extend(dict(row, model=name, split="test") for row in sim_rows)
+        from src.eval.metrics import RELEVANT_THRESHOLD
+        eligible = [g for g in ranked_grades if max(g, default=0) >= RELEVANT_THRESHOLD]
+        sensitivity[name] = {
+            "eligible_jobs": len(eligible),
+            "no_match_jobs": [jd["id"] for jd, grades in zip(ds.jobs, ranked_grades)
+                              if max(grades, default=0) < RELEVANT_THRESHOLD],
+            "eligible_only": evaluate_ranking(eligible, ks=KS) if eligible else None,
+        }
+    with open(os.path.join(REPORTS, "sensitivity_v2.json"), "w", encoding="utf8") as handle:
+        json.dump(sensitivity, handle, indent=2, allow_nan=False)
+        handle.write("\n")
 
     # Skill extraction on test resumes only (held-out).
     from backend.hybrid_matcher import extract_skills
@@ -235,7 +241,7 @@ def _write_markdown(res_df, per_jd_df, skill, dist_summary, out_path, title_suff
     lines.append("")
     lines.append("## Per-JD nDCG@5")
     lines.append("")
-    lines.append(per_jd_df.to_markdown(index=False))
+    lines.append(per_jd_df.reset_index().to_markdown(index=False))
     lines.append("")
     if per_jd_detailed_df is not None:
         lines.append("## Per-JD detailed metrics (MRR, P@K, R@K, nDCG@K)")

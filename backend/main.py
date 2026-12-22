@@ -79,6 +79,21 @@ MAX_RESUME_TEXT_CHARS = settings.max_resume_chars
 MAX_JD_CHARS = settings.max_jd_chars
 
 
+def _remove_analyses(db: Session, records: list[Analysis]) -> None:
+    """Remove linked job text only when its last reference has gone."""
+    linked = {(row.user_id, row.job_description_id) for row in records
+              if row.job_description_id is not None}
+    for record in records:
+        db.delete(record)
+    db.flush()
+    for owner, job_id in linked:
+        db.query(JobDescription).filter(
+            JobDescription.id == job_id,
+            JobDescription.user_id == owner,
+            ~JobDescription.analyses.any(),
+        ).delete(synchronize_session=False)
+
+
 def purge_expired() -> int:
     """Delete analyses older than RETENTION_DAYS (0 = disabled). Returns count."""
     if settings.retention_days <= 0:
@@ -89,8 +104,7 @@ def purge_expired() -> int:
     db = SessionLocal()
     try:
         expired = db.query(Analysis).filter(Analysis.created_at < cutoff).all()
-        for rec in expired:
-            db.delete(rec)
+        _remove_analyses(db, expired)
         db.commit()
         if expired:
             logger.info("retention purge removed %d analyses older than %d days",
@@ -735,7 +749,7 @@ def delete_analysis(analysis_id: int, db: Session = Depends(get_db), user: User 
     )
     if not record:
         raise HTTPException(status_code=404, detail="Analysis record not found.")
-    db.delete(record)
+    _remove_analyses(db, [record])
     db.commit()
     logger.info("deleted analysis user=%s id=%s", user.id, analysis_id)
     return {"status": "success", "message": f"Deleted analysis #{analysis_id}"}
@@ -745,8 +759,7 @@ def delete_analysis(analysis_id: int, db: Session = Depends(get_db), user: User 
 def clear_history(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Delete all analyses belonging to the authenticated user."""
     records = db.query(Analysis).filter(Analysis.user_id == str(user.id)).all()
-    for rec in records:
-        db.delete(rec)
+    _remove_analyses(db, records)
     db.commit()
     logger.info("cleared history user=%s count=%d", user.id, len(records))
     return {"status": "success", "deleted": len(records)}

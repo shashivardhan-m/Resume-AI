@@ -1,0 +1,50 @@
+{
+  "tfidf": {
+    "eligible_jobs": 4,
+    "no_match_jobs": [
+      "jd_backend",
+      "jd_ml"
+    ],
+    "eligible_only": {
+      "MRR": 1.0,
+      "P@3": 0.49999999999999994,
+      "R@3": 1.0,
+      "nDCG@3": 0.8805342308367032,
+      "P@5": 0.3,
+      "R@5": 1.0,
+      "nDCG@5": 0.9053408092086239
+    }
+  },
+  "semantic": {
+    "eligible_jobs": 4,
+    "no_match_jobs": [
+      "jd_backend",
+      "jd_ml"
+    ],
+    "eligible_only": {
+      "MRR": 1.0,
+      "P@3": 0.49999999999999994,
+      "R@3": 1.0,
+      "nDCG@3": 0.8412412970569377,
+      "P@5": 0.3,
+      "R@5": 1.0,
+      "nDCG@5": 0.8763444123918606
+    }
+  },
+  "hybrid": {
+    "eligible_jobs": 4,
+    "no_match_jobs": [
+      "jd_backend",
+      "jd_ml"
+    ],
+    "eligible_only": {
+      "MRR": 1.0,
+      "P@3": 0.49999999999999994,
+      "R@3": 1.0,
+      "nDCG@3": 0.8545493780252627,
+      "P@5": 0.3,
+      "R@5": 1.0,
+      "nDCG@5": 0.8793559563971833
+    }
+  }
+}

@@ -42,7 +42,7 @@ class Settings:
     # --- Auth / crypto ---
     # When False (default, dev/test convenience) requests without a token are
     # treated as a shared anonymous user. Production MUST set this to true.
-    auth_required: bool = _as_bool(os.getenv("AUTH_REQUIRED", "false"))
+    auth_required: bool = _as_bool(os.getenv("AUTH_REQUIRED", "true"))
     jwt_secret: str = os.getenv("JWT_SECRET", "")
     jwt_algorithm: str = os.getenv("JWT_ALGORITHM", "HS256")
     access_token_expire_minutes: int = _as_int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES"), 60)

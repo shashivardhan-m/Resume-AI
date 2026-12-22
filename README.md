@@ -179,20 +179,18 @@ Auth uses `Authorization: Bearer <token>`. All history/report endpoints are scop
 
 ## Evaluation results
 
-Reproducible on the bundled synthetic labelled dataset (6 jobs, 19 resumes, 114 graded pairs; seed 42). **These are computed results, not fabricated benchmarks.**
+Run `python -m pip install -e ".[evaluation]"` and `python scripts/run_evaluation.py` from the checkout. The synthetic benchmark has 19 résumés and 6 jobs. Only 8 résumés enter the held-out rankings.
 
-**Current v2 methodology (held-out test candidates only, no leakage):**
-```bash
-PYTHONPATH=. python3 scripts/run_evaluation.py
-```
-Outputs: `reports/evaluation_v2.md`, `reports/evaluation_v2.csv`, `reports/per_jd_ndcg_v2.csv`, `reports/similarity_scores_v2.csv`, `reports/config_v2.json`, `reports/figures_v2/*.png`.
+| Mean nDCG@5 | TF-IDF | Semantic | Hybrid |
+|---|---:|---:|---:|
+| All six jobs | .8098 | .7949 | .8302 |
+| Four jobs with a grade ≥2 match | .9053 | .8763 | .8794 |
 
-**Historical v1 methodology (full-corpus ranking, candidate leakage):**
-See `reports/results_table.md`. Headline (v1): the **hybrid** matcher achieves the best
-graded nDCG@5 (0.895) and Recall@5 (1.0); semantic leads Precision@3; TF-IDF is a
-strong lexical baseline (MRR 1.0). Skill extraction F1 ≈ 0.76.
+The backend and ML jobs have no qualified test candidate. The ranking reverses when they are excluded. Keep both views and avoid claims of hiring accuracy. See [sensitivity results](reports/sensitivity_v2.json). The v1 full-corpus evaluation included training candidates.
 
-**Key difference:** v1 ranked all 19 resumes (including train split); v2 ranks only 8 held-out test resumes. v2 metrics are lower but methodologically correct.
+### Privacy defaults
+
+Authentication is on by default. Use the example environment for 30-day expiry at startup. An unset or zero retention interval preserves existing installations until the operator selects a retention period. Deletion removes the last linked job description along with the analysis. With Gemini configured, analysis sends the submitted text to Gemini. Use synthetic inputs for demos.
 
 Full details: [`EVALUATION.md`](EVALUATION.md), [`EVALUATION_METHODOLOGY.md`](EVALUATION_METHODOLOGY.md), [`reports/evaluation_v2.md`](reports/evaluation_v2.md), [`notebooks/evaluation.ipynb`](notebooks/evaluation.ipynb).
 
