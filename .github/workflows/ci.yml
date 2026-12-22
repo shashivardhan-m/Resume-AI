@@ -25,6 +25,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-slim.txt
           pip install pytest
+      - name: Build wheel and import outside checkout
+        run: |
+          python -m pip wheel --no-deps . -w "$RUNNER_TEMP/wheels"
+          python -m pip install --no-deps "$RUNNER_TEMP"/wheels/resume_ai-*.whl
+          cd "$RUNNER_TEMP"
+          python -I -c "import backend.main, src.main; assert callable(src.main.main)"
       - name: Run tests
         env:
           PYTHONPATH: .
